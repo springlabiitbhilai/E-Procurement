@@ -12,12 +12,13 @@ import NavBar from "./NavBar";
 import Footer from "./Footer";
 import AuthPageWrapper from "./components/AuthPageWrapper";
 import GenerateKey from "./landing_page/key_gen/GenerateKey";
-import ManpowerHiringForm from "./landing_page/process_forms/ManpowerHiringForms";
 import ProtectedRoute from "./components/ProtectedRoute";
 import PublicRoute from "./components/PublicRoute";
 import ProjectRegistrationStatus from "./landing_page/dashboard_pi/ProjectRegistrationStatus";
 import MyRecruitmentRequests from "./landing_page/dashboard_pi/MyRecruitmentRequests";
 import DashboardMediaCell from "./landing_page/dashboard_MediaCell/DashboardMediaCell";
+import OfferLetterRequestForm from "./landing_page/process_forms/OfferLetterRequestForm";
+import MyOfferRequests from "./landing_page/dashboard_pi/MyOfferRequests";
 
 function App() {
   return (
@@ -82,7 +83,6 @@ function App() {
 
         <Route path="/projects" element={<ProjectRegistrationForm />} />
         <Route path="/summary/:id" element={<ProjectSummary />} />
-        <Route path="/manpower-hiring" element={<ManpowerHiringForm />} />
         <Route path="/fund-booking/:id" element={<FundBookingPage />} />
         <Route path="/project-registration-status" element={<ProjectRegistrationStatus />} />
         <Route
@@ -90,6 +90,23 @@ function App() {
           element={
             <ProtectedRoute allowedRole="PI">
               <MyRecruitmentRequests />
+            </ProtectedRoute>
+          }
+        />
+        {/* Phase 2: offer letter requests */}
+        <Route
+          path="/offer-letter-request/:recruitmentId"
+          element={
+            <ProtectedRoute allowedRole="PI">
+              <OfferLetterRequestForm />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/my-offer-requests"
+          element={
+            <ProtectedRoute allowedRole="PI">
+              <MyOfferRequests />
             </ProtectedRoute>
           }
         />

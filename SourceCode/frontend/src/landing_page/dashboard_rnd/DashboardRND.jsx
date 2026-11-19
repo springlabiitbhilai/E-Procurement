@@ -3,6 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { axiosInstance } from "../../config/api";
 import { getProjectData } from "../../utils/projectData";
 import RndFundCheckList from "./RndFundCheckList";
+import OfferRequestsPanel from "../../components/OfferRequestsPanel";
+import { needsOfferAction } from "../../utils/offerWorkflow";
 
 // Same endpoint RndFundCheckList uses. Pending = stage "RND_FUND_CHECK"
 const RECRUITMENT_URL = "/api/recruitment";
@@ -42,7 +44,11 @@ export default function DashboardRND() {
   const [view, setView] = useState("projects");
 
   // Pending-approval counts shown as alert badges
-  const [pending, setPending] = useState({ projects: 0, fundCheck: 0 });
+  const [pending, setPending] = useState({
+    projects: 0,
+    fundCheck: 0,
+    offers: 0,
+  });
 
   const fetchProjects = async (selectedStatus = "PENDING") => {
     try {
@@ -67,9 +73,10 @@ export default function DashboardRND() {
 
   // Fetch both pending counts. One failing request does not break the other.
   const fetchPendingCounts = async () => {
-    const [proj, fund] = await Promise.allSettled([
+    const [proj, fund, offers] = await Promise.allSettled([
       axiosInstance.get("/api/projects?status=PENDING"),
       axiosInstance.get(RECRUITMENT_URL),
+      axiosInstance.get("/api/offers"),
     ]);
 
     setPending((prev) => ({
@@ -81,6 +88,13 @@ export default function DashboardRND() {
               (r) => r.stage === "RND_FUND_CHECK",
             ).length
           : prev.fundCheck,
+      // Offer letter requests: fund check, issue offers, mark joining
+      offers:
+        offers.status === "fulfilled"
+          ? (offers.value.data?.offers || []).filter((o) =>
+              needsOfferAction(o, "RND"),
+            ).length
+          : prev.offers,
     }));
   };
 
@@ -111,7 +125,7 @@ export default function DashboardRND() {
     }
   };
 
-  const totalPending = pending.projects + pending.fundCheck;
+  const totalPending = pending.projects + pending.fundCheck + pending.offers;
 
   return (
     <div className="min-h-screen bg-[#d6e3da] p-6">
@@ -159,6 +173,16 @@ export default function DashboardRND() {
               {pending.fundCheck > 1 ? "s" : ""}
             </button>
           )}
+
+          {pending.offers > 0 && (
+            <button
+              onClick={() => setView("offers")}
+              className="underline font-medium hover:text-amber-700"
+            >
+              {pending.offers} offer letter request
+              {pending.offers > 1 ? "s" : ""}
+            </button>
+          )}
         </div>
       )}
 
@@ -176,6 +200,11 @@ export default function DashboardRND() {
             label: "Recruitment Fund Check",
             count: pending.fundCheck,
           },
+          {
+            key: "offers",
+            label: "Offer Letters",
+            count: pending.offers,
+          },
         ].map((item) => (
           <button
             key={item.key}
@@ -192,6 +221,10 @@ export default function DashboardRND() {
 
       {view === "fundCheck" && (
         <RndFundCheckList onDecision={fetchPendingCounts} />
+      )}
+
+      {view === "offers" && (
+        <OfferRequestsPanel role="RND" onChange={fetchPendingCounts} />
       )}
 
       {view === "projects" && (
@@ -294,7 +327,7 @@ export default function DashboardRND() {
                     onClick={() => navigate(`/summary/${project._id}`)}
                     className="btn-primary mt-6 w-full"
                   >
-                    View Details
+                    View Movement History
                   </button>
                 </div>
               );

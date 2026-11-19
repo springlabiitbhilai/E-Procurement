@@ -1,6 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 import { axiosInstance } from "../../config/api";
+import { CountBadge } from "../../components/PendingNotice";
 
 // A project counts as "newly approved" if the PI hasn't seen it on this
 // dashboard before AND it was approved within this many days.
@@ -64,6 +65,31 @@ export default function DashboardPI() {
   const [searchCode, setSearchCode] = useState("");
   const [newIds, setNewIds] = useState([]);
   const [bannerOpen, setBannerOpen] = useState(true);
+
+  // Phase 2 reminder: published advertisements without a submitted offer
+  // letter request (drafts still count as waiting)
+  const [offerTodo, setOfferTodo] = useState([]);
+
+  useEffect(() => {
+    Promise.all([
+      axiosInstance.get(`/api/recruitment/my-requests`),
+      axiosInstance.get(`/api/offers/my`),
+    ])
+      .then(([recruitmentRes, offerRes]) => {
+        const submitted = new Set(
+          (offerRes.data.requests || [])
+            .filter((r) => ["Pending", "Completed"].includes(r.status))
+            .map((r) => String(r.recruitmentId)),
+        );
+
+        setOfferTodo(
+          (recruitmentRes.data || []).filter(
+            (r) => r.stage === "PUBLISHED" && !submitted.has(String(r._id)),
+          ),
+        );
+      })
+      .catch((err) => console.error(err));
+  }, []);
 
   // Fetch approved projects and work out which ones are new
   useEffect(() => {
@@ -168,9 +194,16 @@ export default function DashboardPI() {
           </button>
           <button
             onClick={() => navigate("/my-recruitment-requests")}
-            className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 font-medium transition"
+            className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 font-medium transition inline-flex items-center"
           >
             👥 Man power Hiring Requests
+            <CountBadge count={offerTodo.length} />
+          </button>
+          <button
+            onClick={() => navigate("/my-offer-requests")}
+            className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 font-medium transition"
+          >
+            📨 Offer Letter Requests
           </button>
         </div>
       </div>
@@ -203,6 +236,33 @@ export default function DashboardPI() {
         </div>
       )}
 
+
+      {/* PHASE 2 REMINDER: offer letters to request */}
+      {offerTodo.length > 0 && (
+        <div className="mb-6 flex flex-col sm:flex-row sm:items-center gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 md:p-5 shadow-sm">
+          <div className="flex-1">
+            <p className="font-semibold text-amber-900">
+              ⚠ {offerTodo.length} published advertisement
+              {offerTodo.length > 1 ? "s are" : " is"} waiting for the offer
+              letter request
+            </p>
+            <p className="text-sm text-amber-800 mt-1">
+              {offerTodo
+                .map((r) => r.signedPayload?.projectCode)
+                .filter(Boolean)
+                .join(", ")}
+              {" · "}After the interviews, submit the selected candidates with
+              the signed MoM.
+            </p>
+          </div>
+          <button
+            onClick={() => navigate("/my-recruitment-requests")}
+            className="px-4 py-2 rounded-lg bg-amber-500 text-white font-medium hover:bg-amber-600 whitespace-nowrap"
+          >
+            Open Hiring Requests
+          </button>
+        </div>
+      )}
 
       {/* APPROVED PROJECT LIST */}
       <h2 className="text-lg sm:text-xl md:text-2xl font-semibold mb-5 text-gray-800">

@@ -7,8 +7,16 @@ import {
 } from "../../utils/recruitmentWorkflow";
 import DecisionModal from "../../components/DecisionModel";
 import WorkflowTracker from "../../components/WorkflowTracker";
+import RecruitmentFundDetails from "../../components/RecruitmentFundDetails";
 import PreviousSignaturesCheck from "../../components/PreviousSignaturesCheck";
 import { usePreviousSignatureChecks } from "../../utils/useHistoryVerification";
+import {
+  CountBadge,
+  PendingAlert,
+  REFRESH_MS,
+} from "../../components/PendingNotice";
+import OfferRequestsPanel from "../../components/OfferRequestsPanel";
+import { needsOfferAction } from "../../utils/offerWorkflow";
 
 // DRRD (Deputy Registrar of R&D) - recruitment requests and the DRRD desk of
 // the recruitment workflow:
@@ -82,9 +90,10 @@ export default function DashboardDRRD() {
   // FETCH DATA
   // ======================================
 
-  const fetchData = async () => {
+  // silent: background refresh without the loading state
+  const fetchData = async ({ silent } = {}) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError("");
 
       const res = await axiosInstance.get(`/api/recruitment`);
@@ -92,14 +101,45 @@ export default function DashboardDRRD() {
       setRecruitments(res.data.recruitments || []);
     } catch (err) {
       console.error(err);
-      setError(err.response?.data?.message || "Failed to load data");
+      if (!silent) {
+        setError(err.response?.data?.message || "Failed to load data");
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     fetchData();
+
+    // Keep the pending notification fresh while the dashboard stays open
+    const timer = setInterval(() => fetchData({ silent: true }), REFRESH_MS);
+    return () => clearInterval(timer);
+  }, []);
+
+  const pendingCount = recruitments.filter(needsDrrdAction).length;
+
+  // Section: "ads" (advertisements, phase 1) or "offers" (offer letters)
+  const [section, setSection] = useState("ads");
+
+  // Offer letter requests waiting for DRRD (verify, review, dispatch)
+  const [offerCount, setOfferCount] = useState(0);
+
+  const fetchOfferCount = () =>
+    axiosInstance
+      .get(`/api/offers`)
+      .then((res) =>
+        setOfferCount(
+          (res.data.offers || []).filter((o) => needsOfferAction(o, "DRRD"))
+            .length,
+        ),
+      )
+      .catch((err) => console.error(err));
+
+  useEffect(() => {
+    fetchOfferCount();
+    const timer = setInterval(fetchOfferCount, REFRESH_MS);
+    return () => clearInterval(timer);
   }, []);
 
   // ======================================
@@ -212,6 +252,50 @@ export default function DashboardDRRD() {
         <p className="bg-red-100 text-red-700 p-3 rounded-lg mb-6">{error}</p>
       )}
 
+      {/* Offer letter requests (phase 2) waiting for this desk */}
+
+      <PendingAlert
+        count={offerCount}
+        title="pending action"
+        label="offer letter request"
+        onClick={() => setSection("offers")}
+      />
+
+      {/* Sections: advertisements (phase 1) | offer letters (phase 2) */}
+
+      <div className="flex flex-wrap gap-3 mb-6 border-b border-gray-300 pb-4">
+        {[
+          { key: "ads", label: "Advertisement Requests", count: pendingCount },
+          { key: "offers", label: "Offer Letter Requests", count: offerCount },
+        ].map((item) => (
+          <button
+            key={item.key}
+            onClick={() => setSection(item.key)}
+            className={`px-5 py-2 rounded-lg font-semibold transition inline-flex items-center ${
+              section === item.key ? "bg-gray-800 text-white" : "bg-white border"
+            }`}
+          >
+            {item.label}
+            <CountBadge count={item.count} />
+          </button>
+        ))}
+      </div>
+
+      {section === "offers" && (
+        <OfferRequestsPanel role="DRRD" onChange={fetchOfferCount} />
+      )}
+
+      {section === "ads" && (
+        <>
+      {/* Pending actions alert */}
+
+      <PendingAlert
+        count={pendingCount}
+        title="pending action"
+        label="recruitment request"
+        onClick={() => setRecruitmentStatus("Action Required")}
+      />
+
       {/* Stats */}
 
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-8">
@@ -241,13 +325,16 @@ export default function DashboardDRRD() {
             <button
               key={item}
               onClick={() => setRecruitmentStatus(item)}
-              className={`px-4 py-1.5 rounded-lg text-sm font-medium transition ${
+              className={`px-4 py-1.5 rounded-lg text-sm font-medium transition inline-flex items-center ${
                 recruitmentStatus === item
                   ? "bg-gray-800 text-white"
                   : "bg-white border"
               }`}
             >
               {item}
+              {item === "Action Required" && (
+                <CountBadge count={pendingCount} />
+              )}
             </button>
           ))}
         </div>
@@ -327,16 +414,8 @@ export default function DashboardDRRD() {
                         )}
                       </p>
 
-                      <p>
-                        <span className="font-semibold">Remaining Fund:</span>{" "}
-                        <span
-                          className={
-                            recruitment.remainingFund < 0 ? "text-red-600" : ""
-                          }
-                        >
-                          {formatAmount(recruitment.remainingFund)}
-                        </span>
-                      </p>
+                      {/* Positions breakdown + all fund heads (same as R&D) */}
+                      <RecruitmentFundDetails recruitment={recruitment} />
 
                       <p>
                         <span className="font-semibold">Submitted:</span>{" "}
@@ -360,6 +439,47 @@ export default function DashboardDRRD() {
                         </p>
                       )}
                     </div>
+
+                    {/* Documents: always visible on the card */}
+
+                    {(recruitment.recruitmentAdPath ||
+                      recruitment.approvalLetterPath ||
+                      recruitment.attachment) && (
+                      <div className="flex flex-wrap gap-4 mt-4 text-sm">
+                        {recruitment.recruitmentAdPath && (
+                          <a
+                            href={recruitment.recruitmentAdPath}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-blue-600 hover:underline"
+                          >
+                            Advertisement
+                          </a>
+                        )}
+
+                        {recruitment.approvalLetterPath && (
+                          <a
+                            href={recruitment.approvalLetterPath}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-blue-600 hover:underline"
+                          >
+                            Approval Letter
+                          </a>
+                        )}
+
+                        {recruitment.attachment && (
+                          <a
+                            href={recruitment.attachment}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-blue-600 hover:underline"
+                          >
+                            Application Form
+                          </a>
+                        )}
+                      </div>
+                    )}
 
                     {expanded && (
                       <div className="mt-4 border-t pt-4 space-y-2 text-sm">
@@ -417,31 +537,6 @@ export default function DashboardDRRD() {
                             }
                           </p>
                         )}
-
-                        <div className="flex flex-wrap gap-4 mt-2">
-                          {recruitment.recruitmentAdPath && (
-                            <a
-                              href={recruitment.recruitmentAdPath}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-blue-600 hover:underline"
-                            >
-                              Advertisement
-                            </a>
-                          )}
-
-                          {recruitment.approvalLetterPath && (
-                            <a
-                              href={recruitment.approvalLetterPath}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-blue-600 hover:underline"
-                            >
-                              Approval Letter
-                            </a>
-                          )}
-
-                        </div>
                       </div>
                     )}
 
@@ -502,7 +597,7 @@ export default function DashboardDRRD() {
                       onClick={() => toggleExpanded(recruitment._id)}
                       className="btn-primary mt-3 w-full"
                     >
-                      {expanded ? "Hide Details" : "View Details"}
+                      {expanded ? "Hide Movement History" : "View Movement History"}
                     </button>
                   </div>
                 );
@@ -529,6 +624,8 @@ export default function DashboardDRRD() {
         onClose={() => setDecision(null)}
         onConfirm={submitDecision}
       />
+        </>
+      )}
     </div>
   );
 }

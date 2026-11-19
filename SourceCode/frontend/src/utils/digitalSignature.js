@@ -40,6 +40,43 @@ export async function signData(privateKey, data) {
   );
 }
 
+// Public key PEM (SPKI) -> CryptoKey that can verify signatures
+export async function importPublicKey(publicKeyPem) {
+  const base64 = publicKeyPem
+    .replace("-----BEGIN PUBLIC KEY-----", "")
+    .replace("-----END PUBLIC KEY-----", "")
+    .replace(/\s+/g, "");
+
+  const binary = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+
+  return await window.crypto.subtle.importKey(
+    "spki",
+    binary.buffer,
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      hash: "SHA-256",
+    },
+    false,
+    ["verify"]
+  );
+}
+
+// True when the private key belongs to the given public key: signs a random
+// test message and verifies it. Nothing leaves the browser.
+export async function keyMatchesPublicKey(privateKey, publicKeyPem) {
+  const publicKey = await importPublicKey(publicKeyPem);
+
+  const test = { keyCheck: crypto.randomUUID() };
+  const signature = await signData(privateKey, test);
+
+  return await window.crypto.subtle.verify(
+    "RSASSA-PKCS1-v1_5",
+    publicKey,
+    Uint8Array.from(atob(signature), (c) => c.charCodeAt(0)),
+    new TextEncoder().encode(JSON.stringify(test))
+  );
+}
+
 export function canonicalPayload(obj) {
   if (obj === null || typeof obj !== "object") {
     return obj;

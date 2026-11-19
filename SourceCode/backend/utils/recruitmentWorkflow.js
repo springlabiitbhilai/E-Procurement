@@ -58,7 +58,7 @@ export const getDeanDecision = (recruitment) =>
 // (same as canonicalPayload on the frontend).
 // ======================================
 
-const canonicalize = (value) => {
+export const canonicalize = (value) => {
   if (value === null || typeof value !== "object") return value;
 
   if (Array.isArray(value)) return value.map(canonicalize);
@@ -292,12 +292,37 @@ const sanctionedHeads = (project) =>
   // project?.piSubmission?.divisionHeads ||
   {};
 
-// Amounts blocked by approved recruitment requests are tracked separately,
-// in project.blockedFunds[fundHead], never inside the signed payload.
-// Available fund = sanctioned amount - blocked amount.
+// Amounts are tracked separately from the signed payload:
+//   project.blockedFunds[fundHead]   booked by approved advertisements (phase 1)
+//   project.utilisedFunds[fundHead]  deducted when offer letters are issued
+//                                    (phase 2); given back if a candidate
+//                                    does not join
+// Available fund = sanctioned - booked - utilised.
 export const getAvailableFund = (project, fundHead) =>
   (Number(sanctionedHeads(project)[fundHead]) || 0) -
-  (Number(project?.blockedFunds?.[fundHead]) || 0);
+  (Number(project?.blockedFunds?.[fundHead]) || 0) -
+  (Number(project?.utilisedFunds?.[fundHead]) || 0);
+
+// booked + utilised + amount <= sanctioned, evaluated inside MongoDB so the
+// check and the update happen atomically. $getField reads head names with
+// spaces or slashes ("Consumables/Contingency/Travel").
+const fitsInHead = (fundHead, amount, sanctioned) => {
+  const current = (field) => ({
+    $ifNull: [
+      { $getField: { field: fundHead, input: { $ifNull: [`$${field}`, {}] } } },
+      0,
+    ],
+  });
+
+  return {
+    $expr: {
+      $lte: [
+        { $add: [current("blockedFunds"), current("utilisedFunds"), amount] },
+        sanctioned,
+      ],
+    },
+  };
+};
 
 // Atomically blocks the amount only if the head still has enough.
 // Path is written directly because the field is outside the schema keys.
@@ -306,18 +331,61 @@ export const blockFund = async (project, fundHead, amount) => {
 
   if (!(amount >= 0) || amount > sanctioned) return false;
 
-  const blockedPath = `blockedFunds.${fundHead}`;
+  const result = await ProjectRegistration.collection.updateOne(
+    { _id: project._id, ...fitsInHead(fundHead, amount, sanctioned) },
+    { $inc: { [`blockedFunds.${fundHead}`]: amount } },
+  );
 
-  // blocked + amount must stay <= sanctioned  =>  blocked <= sanctioned - amount
+  return result.modifiedCount === 1;
+};
+
+// Phase 2: offer letters issued. The advertisement's booking (if still
+// held) is released and the actual amount is deducted, in one atomic update.
+// Without a booking the actual amount must fit in the head.
+export const deductOfferFund = async (project, fundHead, bookedAmount, amount) => {
+  const sanctioned = Number(sanctionedHeads(project)[fundHead]) || 0;
+
+  if (!(amount >= 0)) return false;
+
   const result = await ProjectRegistration.collection.updateOne(
     {
       _id: project._id,
-      $or: [
-        { [blockedPath]: { $exists: false } },
-        { [blockedPath]: { $lte: sanctioned - amount } },
-      ],
+      ...fitsInHead(fundHead, amount - bookedAmount, sanctioned),
     },
-    { $inc: { [blockedPath]: amount } },
+    {
+      $inc: {
+        [`blockedFunds.${fundHead}`]: -bookedAmount,
+        [`utilisedFunds.${fundHead}`]: amount,
+      },
+    },
+  );
+
+  return result.modifiedCount === 1;
+};
+
+// Fund position of a project for the dashboard cards: total received,
+// sanctioned amount per head (as the PI signed it), amount booked and
+// amount utilised per head. Read only.
+export const getProjectFunds = (project) =>
+  project
+    ? {
+        totalFundReceived:
+          Number(project.piSubmission?.signedPayload?.totalFundReceived) || 0,
+        divisionHeads: sanctionedHeads(project),
+        blockedFunds: project.blockedFunds || {},
+        utilisedFunds: project.utilisedFunds || {},
+      }
+    : null;
+
+// Phase 2: a candidate did not join, their amount goes back to the head
+export const returnOfferFund = async (projectCode, fundHead, amount) => {
+  const project = await findProjectByCode(projectCode);
+
+  if (!project) return false;
+
+  const result = await ProjectRegistration.collection.updateOne(
+    { _id: project._id },
+    { $inc: { [`utilisedFunds.${fundHead}`]: -amount } },
   );
 
   return result.modifiedCount === 1;

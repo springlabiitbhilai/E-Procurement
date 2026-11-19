@@ -27,8 +27,16 @@ const recruitmentSchema = new mongoose.Schema(
       type: String,
     },
 
-    // Uploaded application form PDF
+    // Uploaded application form (Word .doc / .docx), Cloudinary URL
     attachment: {
+      type: String,
+    },
+
+    attachmentPublicId: {
+      type: String,
+    },
+
+    attachmentOriginalName: {
       type: String,
     },
 
@@ -41,6 +49,13 @@ const recruitmentSchema = new mongoose.Schema(
     },
 
     approvalLetterPath: {
+      type: String,
+    },
+
+    // Final approval letter with the Dean's digital approval and the signed
+    // approval trail; created when DRRD sends an approved request to the PI.
+    // Shown to the PI and the Media Cell. The draft above is kept unchanged.
+    finalApprovalLetterPath: {
       type: String,
     },
 

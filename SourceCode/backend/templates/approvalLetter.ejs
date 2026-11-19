@@ -124,13 +124,75 @@
             margin-top: 15px;
         }
 
-       
+        /* FINAL (SIGNED) LETTER ONLY */
+
+        .approved-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-top: 4px;
+        }
+
+        .approved-stamp {
+            border: 2px solid #15803d;
+            color: #15803d;
+            font-weight: bold;
+            letter-spacing: 1px;
+            padding: 2px 10px;
+            border-radius: 4px;
+        }
+
+        .digital-approval {
+            display: inline-block;
+            text-align: left;
+            border: 1px solid #15803d;
+            border-radius: 4px;
+            padding: 6px 10px;
+            font-size: 12px;
+            color: #14532d;
+        }
+
+        .trail {
+            page-break-inside: avoid;
+            margin-top: 22px;
+        }
+
+        .trail table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 11px;
+            text-align: left;
+        }
+
+        .trail th,
+        .trail td {
+            border: 1px solid #999;
+            padding: 4px 6px;
+        }
+
+        .trail th {
+            background: #f1f1f1;
+        }
+
+        .trail .note {
+            font-size: 10px;
+            color: #444;
+            margin-top: 4px;
+        }
     </style>
 </head>
 
 <body>
     
           <h3 style="text-align: center;">Request for Approval by the DORD</h3>
+
+    <% if (locals.approval) { %>
+    <!-- FINAL LETTER: reference + approved mark -->
+    <div class="approved-bar">
+        <span><strong>Ref:</strong> <%= approval.reference %></span>
+        <span class="approved-stamp">APPROVED</span>
+    </div>
+    <% } %>
 
     <!-- DATE -->
 
@@ -271,6 +333,24 @@ This is to inform you that we need to hire temporary research staff members for 
 
     <div class="fund-status" style="text-align:right;">
 
+        <% if (locals.approval) { %>
+
+        <p>
+            Fund status confirmed by the O/o R&D:
+            Yes ☑ &nbsp;&nbsp;&nbsp; No ☐
+            <% if (approval.rndName) { %>
+            <br><small>(<%= approval.rndName %>, <%= approval.rndAt %>)</small>
+            <% } %>
+        </p>
+
+        <div class="digital-approval">
+            <strong>Approved – digitally signed</strong><br>
+            <%= approval.deanName %><br>
+            <%= approval.approvedAt %>
+        </div>
+
+        <% } else { %>
+
         <p>
             Fund status to be confirmed by the O/o R&D:
             Yes ☐ &nbsp;&nbsp;&nbsp; No ☐
@@ -278,11 +358,51 @@ This is to inform you that we need to hire temporary research staff members for 
 
         <br><br>
 
+        <% } %>
+
         <p>
             Dean of Research & Development
         </p>
 
     </div>
+
+    <% if (locals.approval) { %>
+    <!-- FINAL LETTER: signed approval trail -->
+    <div class="trail">
+
+        <p><strong>Approval Trail (Ref: <%= approval.reference %>)</strong></p>
+
+        <table>
+            <thead>
+                <tr>
+                    <th>Step</th>
+                    <th>By</th>
+                    <th>Date &amp; Time</th>
+                    <th>Signature ID</th>
+                    <th>Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                <% approval.trail.forEach((step) => { %>
+                <tr>
+                    <td><%= step.step %></td>
+                    <td><%= step.by %></td>
+                    <td><%= step.at %></td>
+                    <td style="font-family: monospace;"><%= step.signatureId %></td>
+                    <td><%= step.verified ? "✓ Verified" : "Not verified" %></td>
+                </tr>
+                <% }) %>
+            </tbody>
+        </table>
+
+        <p class="note">
+            Each step was digitally signed in E-Procura with the signer's
+            private key and verified against their registered public key when
+            this letter was generated on <%= approval.generatedAt %>.
+        </p>
+
+    </div>
+    <% } %>
 
 
 </body>

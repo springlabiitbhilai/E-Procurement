@@ -1,15 +1,11 @@
 import Recruitment from "../models/recruitmentModel.js";
-import ejs from "ejs";
 import path from "path";
-import fs from "fs";
 import crypto from "crypto";
 import { isDispatched } from "../utils/recruitmentWorkflow.js";
-import puppeteer from "puppeteer";
-import chromium from "@sparticuz/chromium";
-import { fileURLToPath } from "url";
 import ProjectRegistration from "../models/projectRegistrationModel.js";
 import User from "../models/user.js";
 import uploadPdfToCloudinary from "../utils/uploadPdfToCloudinary.js";
+import { loadLogos, launchBrowser, renderPdf } from "../utils/pdfUtils.js";
 import {
   STAGES,
   getStage,
@@ -23,261 +19,250 @@ import {
   getAvailableFund,
   blockFund,
   releaseFund,
+  getProjectFunds,
 } from "../utils/recruitmentWorkflow.js";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+// ======================================
+// FINAL (SIGNED) APPROVAL LETTER
+// Generated when DRRD sends an approved request to the PI. Same letter as
+// the draft plus the Dean's digital approval and the signed approval trail.
+// Shown to the PI and the Media Cell; the draft is kept unchanged.
+// ======================================
 
-const generateApprovalLetter = async (req, res) => {
+const TRAIL_LABELS = {
+  "PI_SUBMISSION:SUBMITTED": "Submitted by PI",
+  "DRRD_VERIFICATION:FORWARD": "Verified by DRRD",
+  "RND_FUND_CHECK:FUND_AVAILABLE": "Fund confirmed by R&D",
+  "DRRD_REVIEW:FORWARD": "Reviewed by DRRD",
+  "DORD_APPROVAL:APPROVED": "Approved by Dean (R&D)",
+  "DRRD_DISPATCH:SEND_TO_PI": "Dispatched by DRRD",
+};
+
+const formatDateTime = (value) =>
+  new Date(value).toLocaleString("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+// Short, readable fingerprint of a signature, e.g. "3F9A-1C2B-77D0-E415"
+const signatureId = (signature) =>
+  signature
+    ? crypto
+        .createHash("sha256")
+        .update(signature)
+        .digest("hex")
+        .slice(0, 16)
+        .toUpperCase()
+        .match(/.{4}/g)
+        .join("-")
+    : "-";
+
+const generateFinalApprovalLetter = async (recruitment) => {
+  const form = getSignedPayload(recruitment);
+  const history = recruitment.history || [];
+
+  // Every step is re-verified against the signer's public key
+  const results = await verifyHistory(recruitment);
+  const resultById = Object.fromEntries(results.map((r) => [r.entryId, r]));
+
+  const trail = history.map((entry) => ({
+    step:
+      TRAIL_LABELS[`${entry.stage}:${entry.action}`] ||
+      `${entry.role} ${entry.action}`,
+    by: entry.by ? `${entry.by} (${entry.role})` : entry.role,
+    at: formatDateTime(entry.at),
+    signatureId: signatureId(
+      entry.stage === "PI_SUBMISSION"
+        ? recruitment.signaturePI || entry.signature
+        : entry.signature,
+    ),
+    verified: resultById[String(entry._id)]?.status === "valid",
+  }));
+
+  const dean = getDeanDecision(recruitment);
+  const fundCheck = [...history]
+    .reverse()
+    .find((h) => h.stage === "RND_FUND_CHECK" && h.action === "FUND_AVAILABLE");
+
+  const approval = {
+    reference: `REC/${form.projectCode}/${String(recruitment._id)
+      .slice(-6)
+      .toUpperCase()}`,
+    deanName: dean?.by || "Dean of Research & Development",
+    approvedAt: dean?.at ? formatDateTime(dean.at) : "",
+    rndName: fundCheck?.by,
+    rndAt: fundCheck?.at ? formatDateTime(fundCheck.at) : "",
+    generatedAt: formatDateTime(new Date()),
+    trail,
+  };
+
+  const logos = loadLogos();
+  let browser;
+  let pdf;
+
   try {
-    if (req.user.role !== "PI") {
-      return res.status(403).json({
-        success: false,
-        message: "Unauthorized",
-      });
-    }
-    const data = req.body;
-    const currentDate = new Date().toLocaleDateString("en-GB");
-    // Load Template
+    browser = await launchBrowser();
 
-    const templatePath = path.join(
-      __dirname,
-      "../templates/approvalLetter.ejs",
+    pdf = await renderPdf(
+      browser,
+      "approvalLetter.ejs",
+      {
+        projects: [
+          { projectTitle: form.projectTitle, projectCode: form.projectCode },
+        ],
+        piName: form.piName,
+        committeeMembers: form.committeeMembers || [],
+        // the letter keeps the date of the PI's request
+        currentDate: new Date(recruitment.createdAt).toLocaleDateString(
+          "en-GB",
+        ),
+        approval,
+      },
+      logos,
     );
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+  }
 
-    // Render HTML
+  const upload = await uploadPdfToCloudinary(
+    pdf,
+    "e-procura-generated-pdfs",
+    `approval-letter-signed-${Date.now()}.pdf`,
+  );
 
-    const logoBase64 = fs.readFileSync(
-      path.join(__dirname, "../assets/iit-logo.png"),
-      "base64",
-    );
+  return upload.secure_url;
+};
 
-    const g20Base64 = fs.readFileSync(
-      path.join(__dirname, "../assets/g20-logo.png"),
-      "base64",
-    );
+// ======================================
+// RECRUITMENT FORM CHECKS
+// The browser computes the same values; the server re-checks them so a
+// modified request cannot slip through.
+// ======================================
 
-    const azadiBase64 = fs.readFileSync(
-      path.join(__dirname, "../assets/azadi-logo.png"),
-      "base64",
-    );
+// Duration in months: from the number + unit fields, or from the old
+// free-text duration ("12 Months", "89 Days (Extendable)", "2 Years")
+const getDurationInMonths = (position) => {
+  const value = Number(position?.durationValue);
+  const unit = String(position?.durationUnit || "").toLowerCase();
 
-    const html = await ejs.renderFile(templatePath, {
-      ...data,
-      currentDate,
+  if (value > 0 && unit) {
+    if (unit.startsWith("day")) return value / 30;
+    if (unit.startsWith("month")) return value;
+    if (unit.startsWith("year")) return value * 12;
+    return 0;
+  }
 
-      logoBase64,
-      g20Base64,
-      azadiBase64,
-    });
+  const text = String(position?.duration || "").toLowerCase();
+  const legacyValue = parseFloat(text) || 0;
 
-    const headerTemplate = `
-        <div style="
-            width:100%;
-            padding:0 25px;
-            box-sizing:border-box;
-            font-family:'Times New Roman';
-        ">
+  if (text.includes("day")) return legacyValue / 30;
+  if (text.includes("month")) return legacyValue;
+  if (text.includes("year")) return legacyValue * 12;
 
-            <div style="
-                display:flex;
-                justify-content:space-between;
-                align-items:flex-start;
-                width:100%;
-            ">
+  return 0;
+};
 
-                <div>
-                    <img
-                        src="data:image/png;base64,${logoBase64}"
-                        style="
-                            width:90px;
-                            height:auto;
-                        "
-                    />
-                </div>
+// posts x maximum salary x duration (months), same as the form
+const computeRequestedAmount = (positions = []) =>
+  Math.round(
+    positions.reduce(
+      (total, p) =>
+        total +
+        (Number(p.numberOfPosts) || 0) *
+          (Number(p.salaryEnd) || 0) *
+          getDurationInMonths(p),
+      0,
+    ),
+  );
 
-                <div style="
-                    text-align:right;
-                    color:#4b3f8f;
-                    line-height:1.15;
-                    flex:1;
-                    margin-top:4px;
-                ">
-
-                    <div style="
-                        font-size:22px;
-                        font-weight:bold;
-                    ">
-                        भारतीय प्रौद्योगिकी संस्थान भिलाई
-                    </div>
-
-                    <div style="
-                        font-size:13px;
-                        margin-top:2px;
-                    ">
-                        जिला-दुर्ग, छत्तीसगढ़-491001
-                    </div>
-
-                    <div style="
-                        font-size:21px;
-                        font-weight:bold;
-                        margin-top:4px;
-                    ">
-                        Indian Institute of Technology, Bhilai
-                    </div>
-
-                    <div style="
-                        font-size:13px;
-                        margin-top:2px;
-                    ">
-                        Dist.- Durg, Chhattisgarh - 491001
-                    </div>
-
-                    <div style="
-                        font-size:13px;
-                        color:#1a4ea1;
-                        margin-top:2px;
-                    ">
-                        Website: www.iitbhilai.ac.in
-                    </div>
-
-                </div>
-
-            </div>
-
-        </div>
-    `;
-
-    const footerTemplate = `
-        <div style="
-            width:100%;
-            padding:0 25px;
-            box-sizing:border-box;
-            font-size:10px;
-            font-family:'Times New Roman';
-        ">
-
-            <div style="
-                display:flex;
-                justify-content:space-between;
-                align-items:center;
-                width:100%;
-            ">
-
-                <!-- LEFT LOGO -->
-
-                <div style="width:70px;">
-                    <img
-                        src="data:image/png;base64,${g20Base64}"
-                        style="
-                            width:65px;
-                            height:auto;
-                        "
-                    />
-                </div>
-
-                <!-- CENTER TEXT -->
-
-                <div style="
-                    flex:1;
-                    text-align:center;
-                    line-height:1.4;
-                ">
-
-                    Indian Institute of Technology, Bhilai – 491001, Durg district
-
-                    <br>
-
-                    rndoffice@iitbhilai.ac.in
-
-                    <br>
-
-                    Page
-                    <span class="pageNumber"></span>
-                    of
-                    <span class="totalPages"></span>
-
-                </div>
-
-                <!-- RIGHT LOGO -->
-
-                <div style="
-                    width:70px;
-                    text-align:right;
-                ">
-
-                    <img
-                        src="data:image/png;base64,${azadiBase64}"
-                        style="
-                            width:55px;
-                            height:auto;
-                        "
-                    />
-
-                </div>
-
-            </div>
-
-        </div>
-    `;
-
-    // Launch Browser
-
-    // for local
-    // const browser = await puppeteer.launch({
-    //   executablePath: puppeteer.executablePath(),
-    //   headless: true,
-    // });
-
-    // for Production
-    const isProduction = process.env.NODE_ENV === "production";
-
-    const browser = await puppeteer.launch({
-      executablePath: isProduction
-        ? await chromium.executablePath()
-        : puppeteer.executablePath(),
-      args: isProduction ? chromium.args : [],
-      headless: true,
-    });
-
-    const page = await browser.newPage();
-
-    await page.setContent(html);
-
-    // Generate PDF
-
-    const pdfBuffer = await page.pdf({
-      format: "A4",
-      printBackground: true,
-      displayHeaderFooter: true,
-      headerTemplate: headerTemplate,
-      footerTemplate: footerTemplate,
-    });
-    const pdfUrl = await uploadPdfToCloudinary(
-      pdfBuffer,
-      "e-procura-generated-pdfs",
-      `approval-letter-${Date.now()}.pdf`,
-    );
-
-    await browser.close();
-
-    res.status(200).json({
-      success: true,
-      message: "Approval Letter Generated",
-      pdf: pdfUrl.secure_url,
-    });
-  } catch (error) {
-    console.error("Generate approval letter error:", error);
-
-    res.status(500).json({
-      success: false,
-      message: "Server Error",
-    });
+const isWebUrl = (value) => {
+  try {
+    const url = new URL(String(value || "").trim());
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
   }
 };
 
+// Returns an error message, or null when the form is valid
+const validateRecruitmentForm = (form) => {
+  const positions = Array.isArray(form.positions) ? form.positions : [];
+
+  if (!positions.length) return "At least one position is required";
+
+  for (const [i, p] of positions.entries()) {
+    const label = `Position ${i + 1}`;
+    const posts = Number(p.numberOfPosts);
+    const age = Number(p.ageLimit);
+    const salaryStart = Number(p.salaryStart);
+    const salaryEnd = Number(p.salaryEnd);
+
+    if (!String(p.positionName || "").trim()) {
+      return `${label}: position name is required`;
+    }
+    if (!Number.isInteger(posts) || posts < 1) {
+      return `${label}: number of posts must be a whole number of at least 1`;
+    }
+    if (!Number.isInteger(age) || age < 18 || age > 100) {
+      return `${label}: age limit must be a whole number between 18 and 100`;
+    }
+    if (!(salaryStart >= 0) || !(salaryEnd > 0) || salaryStart > salaryEnd) {
+      return `${label}: salary range is invalid`;
+    }
+    if (!(getDurationInMonths(p) > 0)) {
+      return `${label}: duration is invalid`;
+    }
+  }
+
+  if (!isWebUrl(form.piWebsite)) {
+    return "PI website must be a valid link starting with http:// or https://";
+  }
+
+  // Interview (date + reporting time) must be after the submission deadline
+  const deadline = new Date(form.submissionDeadline);
+  const interview = new Date(
+    `${form.interviewDate}T${form.reportingTime || "23:59"}`,
+  );
+
+  if (Number.isNaN(deadline.getTime()) || Number.isNaN(interview.getTime())) {
+    return "Submission deadline and interview date are required";
+  }
+  if (interview <= deadline) {
+    return "Interview must be after the submission deadline";
+  }
+
+  if (Number(form.requestedAmount) !== computeRequestedAmount(positions)) {
+    return "Requested amount does not match the positions";
+  }
+
+  return null;
+};
+
+// Amount of this head already asked for by requests that are still in
+// progress but not yet blocked by R&D (blocked ones are already deducted)
+const getInProcessAmount = async (projectCode, fundHead) => {
+  const open = await Recruitment.find({
+    "signedPayload.projectCode": projectCode,
+    "signedPayload.fundHead": fundHead,
+    status: "Pending",
+    fundBlocked: { $ne: true },
+  })
+    .select("signedPayload.requestedAmount")
+    .lean();
+
+  return open.reduce(
+    (total, r) => total + (Number(r.signedPayload?.requestedAmount) || 0),
+    0,
+  );
+};
+
 const createRecruitmentAdvertisement = async (req, res) => {
-  console.log("CREATE ADVERTISEMENT API HIT");
+  let browser;
+
   try {
     if (req.user.role !== "PI") {
       return res.status(403).json({
@@ -285,9 +270,7 @@ const createRecruitmentAdvertisement = async (req, res) => {
         message: "Unauthorized",
       });
     }
-    // =========================
-    // SAVE DATA IN DATABASE
-    // =========================
+
     // =========================
     // DIGITAL SIGNATURE VERIFY
     // =========================
@@ -306,15 +289,10 @@ const createRecruitmentAdvertisement = async (req, res) => {
       });
     }
 
-    // Parse payload
+    // Everything saved and printed comes from the signature-verified payload,
+    // so what is stored is exactly what was signed.
     const parsedPayload = JSON.parse(req.body.payload);
 
-    // The saved fields are taken from the payload that is signature-verified
-    // below (it carries the same form data the frontend used to send
-    // separately as `data`), so what is stored is exactly what was signed.
-    const bodyData = parsedPayload;
-
-    // Find PI user
     const user = await User.findOne({
       email: req.user.email,
     });
@@ -326,7 +304,6 @@ const createRecruitmentAdvertisement = async (req, res) => {
       });
     }
 
-    // Verify signature
     const verify = crypto.createVerify("RSA-SHA256");
 
     verify.update(req.body.payload);
@@ -344,20 +321,38 @@ const createRecruitmentAdvertisement = async (req, res) => {
         message: "Invalid private key uploaded. Signature verification failed",
       });
     }
-    // All form data is stored once, inside signedPayload (exactly what the
-    // PI signed). Only server-side / workflow fields stay outside it.
-    const formattedData = {
-      requestedBy: req.user.email,
-      attachment: req.file?.path,
-      signedPayload: parsedPayload,
-      signaturePI: req.body.signature,
-    };
 
     // ======================================
-    // FIND PROJECT
+    // FORM CHECKS (positions, amount, dates, website)
     // ======================================
 
-    const project = await findProjectByCode(bodyData.projectCode);
+    const formError = validateRecruitmentForm(parsedPayload);
+
+    if (formError) {
+      return res.status(400).json({
+        success: false,
+        message: formError,
+      });
+    }
+
+    // ======================================
+    // APPLICATION FORM (Word .doc / .docx)
+    // ======================================
+
+    const applicationExt = path.extname(req.file?.originalname || "").toLowerCase();
+
+    if (!req.file || ![".doc", ".docx"].includes(applicationExt)) {
+      return res.status(400).json({
+        success: false,
+        message: "Application form must be a Word file (.doc or .docx)",
+      });
+    }
+
+    // ======================================
+    // FIND PROJECT - must be this PI's own approved project
+    // ======================================
+
+    const project = await findProjectByCode(parsedPayload.projectCode);
 
     if (!project) {
       return res.status(404).json({
@@ -366,27 +361,136 @@ const createRecruitmentAdvertisement = async (req, res) => {
       });
     }
 
-    // ======================================
-    // INSUFFICIENT FUND CHECK
-    // Fund is only blocked later, at the R&D fund check
-    // ======================================
+    if (
+      project.piSubmission?.submittedBy !== req.user.email ||
+      String(project._id) !== String(parsedPayload.projectId)
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "You can only raise requests for your own project",
+      });
+    }
 
-    const requestedAmount = Number(bodyData.requestedAmount) || 0;
-    const currentFund = getAvailableFund(project, bodyData.fundHead);
-
-    if (requestedAmount > currentFund) {
+    if (
+      !Object.hasOwn(
+        project.piSubmission?.signedPayload?.divisionHeads || {},
+        parsedPayload.fundHead,
+      )
+    ) {
       return res.status(400).json({
         success: false,
-        message: "Insufficient available fund",
+        message: "Invalid fund head",
       });
     }
 
     // ======================================
-    // START WORKFLOW AT DRRD VERIFICATION
+    // INSUFFICIENT FUND CHECK
+    // Available = sanctioned - blocked - other requests still in progress.
+    // Fund is only blocked later, at the R&D fund check.
+    // ======================================
+
+    const requestedAmount = Number(parsedPayload.requestedAmount) || 0;
+    const inProcessAmount = await getInProcessAmount(
+      parsedPayload.projectCode,
+      parsedPayload.fundHead,
+    );
+    const currentFund =
+      getAvailableFund(project, parsedPayload.fundHead) - inProcessAmount;
+
+    if (requestedAmount > currentFund) {
+      return res.status(400).json({
+        success: false,
+        message:
+          `Insufficient available fund. Available: ₹${currentFund}` +
+          (inProcessAmount
+            ? ` (₹${inProcessAmount} is already requested by your other pending requests)`
+            : ""),
+      });
+    }
+
+    // ======================================
+    // GENERATE ADVERTISEMENT + APPROVAL LETTER
+    // Both are built from the signed payload, in this one request, before
+    // the request is saved: a failure leaves no half-created request.
+    // ======================================
+
+    const logos = loadLogos();
+    browser = await launchBrowser();
+
+    const adPdf = await renderPdf(
+      browser,
+      "recruitmentAdvertisement.ejs",
+      {
+        ...parsedPayload,
+        interviewDate: parsedPayload.interviewDate || "To be announced",
+        interviewMode: parsedPayload.interviewMode || "Offline",
+      },
+      logos,
+    );
+
+    const letterPdf = await renderPdf(
+      browser,
+      "approvalLetter.ejs",
+      {
+        projects: [
+          {
+            projectTitle: parsedPayload.projectTitle,
+            projectCode: parsedPayload.projectCode,
+          },
+        ],
+        piName: parsedPayload.piName,
+        committeeMembers: parsedPayload.committeeMembers || [],
+        currentDate: new Date().toLocaleDateString("en-GB"),
+      },
+      logos,
+    );
+
+    await browser.close();
+    browser = null;
+
+    // ======================================
+    // UPLOAD ALL FILES
+    // Done together, after the PDFs are ready, one after another: a long
+    // pause between uploads lets Cloudinary drop the reused connection
+    // (ECONNRESET). Unique names so files never overwrite each other;
+    // raw files keep their extension in the public id.
+    // ======================================
+
+    const stamp = Date.now();
+
+    const applicationUpload = await uploadPdfToCloudinary(
+      req.file.buffer,
+      "e-procura-application-forms",
+      `application-form-${stamp}${applicationExt}`,
+    );
+
+    const adUpload = await uploadPdfToCloudinary(
+      adPdf,
+      "e-procura-generated-pdfs",
+      `recruitment-${stamp}.pdf`,
+    );
+
+    const letterUpload = await uploadPdfToCloudinary(
+      letterPdf,
+      "e-procura-generated-pdfs",
+      `approval-letter-${stamp}.pdf`,
+    );
+
+    // ======================================
+    // SAVE - START WORKFLOW AT DRRD VERIFICATION
+    // All form data is stored once, inside signedPayload (exactly what the
+    // PI signed). Only server-side / workflow fields stay outside it.
     // ======================================
 
     const recruitment = await Recruitment.create({
-      ...formattedData,
+      requestedBy: req.user.email,
+      attachment: applicationUpload.secure_url,
+      attachmentPublicId: applicationUpload.public_id,
+      attachmentOriginalName: req.file.originalname,
+      signedPayload: parsedPayload,
+      signaturePI: req.body.signature,
+      recruitmentAdPath: adUpload.secure_url,
+      approvalLetterPath: letterUpload.secure_url,
       stage: STAGES.DRRD_VERIFICATION,
       fundBlocked: false,
       history: [
@@ -402,271 +506,27 @@ const createRecruitmentAdvertisement = async (req, res) => {
       ],
     });
 
-    // =========================
-    // LOAD TEMPLATE
-    // =========================
-
-    const templatePath = path.join(
-      __dirname,
-      "../templates/recruitmentAdvertisement.ejs",
-    );
-
-    // =========================
-    // LOAD LOGOS
-    // =========================
-
-    const logoBase64 = fs.readFileSync(
-      path.join(__dirname, "../assets/iit-logo.png"),
-      "base64",
-    );
-
-    const g20Base64 = fs.readFileSync(
-      path.join(__dirname, "../assets/g20-logo.png"),
-      "base64",
-    );
-
-    const azadiBase64 = fs.readFileSync(
-      path.join(__dirname, "../assets/azadi-logo.png"),
-      "base64",
-    );
-
-    // =========================
-    // RENDER HTML
-    // =========================
-
-    const html = await ejs.renderFile(templatePath, {
-      ...recruitment.toObject(),
-
-      // form data comes from the signed payload
-      ...recruitment.signedPayload,
-      interviewDate:
-        recruitment.signedPayload.interviewDate || "To be announced",
-      interviewMode: recruitment.signedPayload.interviewMode || "Offline",
-
-      logoBase64,
-      g20Base64,
-      azadiBase64,
-    });
-
-    const headerTemplate = `
-        <div style="
-            width:100%;
-            padding:0 25px;
-            box-sizing:border-box;
-            font-family:'Times New Roman';
-        ">
-
-            <div style="
-                display:flex;
-                justify-content:space-between;
-                align-items:flex-start;
-                width:100%;
-            ">
-
-                <div>
-                    <img
-                        src="data:image/png;base64,${logoBase64}"
-                        style="
-                            width:90px;
-                            height:auto;
-                        "
-                    />
-                </div>
-
-                <div style="
-                    text-align:right;
-                    color:#4b3f8f;
-                    line-height:1.15;
-                    flex:1;
-                    margin-top:4px;
-                ">
-
-                    <div style="
-                        font-size:22px;
-                        font-weight:bold;
-                    ">
-                        भारतीय प्रौद्योगिकी संस्थान भिलाई
-                    </div>
-
-                    <div style="
-                        font-size:13px;
-                        margin-top:2px;
-                    ">
-                        जिला-दुर्ग, छत्तीसगढ़-491001
-                    </div>
-
-                    <div style="
-                        font-size:21px;
-                        font-weight:bold;
-                        margin-top:4px;
-                    ">
-                        Indian Institute of Technology, Bhilai
-                    </div>
-
-                    <div style="
-                        font-size:13px;
-                        margin-top:2px;
-                    ">
-                        Dist.- Durg, Chhattisgarh - 491001
-                    </div>
-
-                    <div style="
-                        font-size:13px;
-                        color:#1a4ea1;
-                        margin-top:2px;
-                    ">
-                        Website: www.iitbhilai.ac.in
-                    </div>
-
-                </div>
-
-            </div>
-
-        </div>
-    `;
-
-    const footerTemplate = `
-        <div style="
-            width:100%;
-            padding:0 25px;
-            box-sizing:border-box;
-            font-size:10px;
-            font-family:'Times New Roman';
-        ">
-
-            <div style="
-                display:flex;
-                justify-content:space-between;
-                align-items:center;
-                width:100%;
-            ">
-
-                <!-- LEFT LOGO -->
-
-                <div style="width:70px;">
-                    <img
-                        src="data:image/png;base64,${g20Base64}"
-                        style="
-                            width:65px;
-                            height:auto;
-                        "
-                    />
-                </div>
-
-                <!-- CENTER TEXT -->
-
-                <div style="
-                    flex:1;
-                    text-align:center;
-                    line-height:1.4;
-                ">
-
-                    Indian Institute of Technology, Bhilai – 491001, Durg district
-
-                    <br>
-
-                    rndoffice@iitbhilai.ac.in
-
-                    <br>
-
-                    Page
-                    <span class="pageNumber"></span>
-                    of
-                    <span class="totalPages"></span>
-
-                </div>
-
-                <!-- RIGHT LOGO -->
-
-                <div style="
-                    width:70px;
-                    text-align:right;
-                ">
-
-                    <img
-                        src="data:image/png;base64,${azadiBase64}"
-                        style="
-                            width:55px;
-                            height:auto;
-                        "
-                    />
-
-                </div>
-
-            </div>
-
-        </div>
-    `;
-
-    // =========================
-    // LAUNCH BROWSER
-    // =========================
-
-    // for local
-    // const browser = await puppeteer.launch({
-    //   executablePath: puppeteer.executablePath(),
-    //   headless: true,
-    // });
-
-    // for production
-    const isProduction = process.env.NODE_ENV === "production";
-
-    const browser = await puppeteer.launch({
-      executablePath: isProduction
-        ? await chromium.executablePath()
-        : puppeteer.executablePath(),
-      args: isProduction ? chromium.args : [],
-      headless: true,
-    });
-    const page = await browser.newPage();
-
-    await page.setContent(html);
-    console.log("EJS rendered successfully");
-
-    // =========================
-    // GENERATE PDF
-    // =========================
-    const pdfBuffer = await page.pdf({
-      format: "A4",
-      printBackground: true,
-      displayHeaderFooter: true,
-      headerTemplate: headerTemplate,
-      footerTemplate: footerTemplate,
-    });
-
-    await browser.close();
-    const uploadResult = await uploadPdfToCloudinary(
-      pdfBuffer,
-      "e-procura-generated-pdfs",
-      `recruitment-${Date.now()}.pdf`,
-    );
-    // =========================
-    // SAVE PDF PATH
-    // =========================
-    console.log("PDF generated successfully");
-    recruitment.recruitmentAdPath = uploadResult.secure_url;
-
-    await recruitment.save();
-    console.log("Cloudinary upload successful");
-    // =========================
-    // RESPONSE
-    // =========================
-
     res.status(201).json({
       success: true,
-      message: "Recruitment Advertisement Generated",
-      pdf: uploadResult,
+      message: "Recruitment request created",
+      advertisementUrl: adUpload.secure_url,
+      approvalLetterUrl: letterUpload.secure_url,
       recruitment,
     });
   } catch (error) {
     console.error("Recruitment advertisement error:", error);
 
+    // Same as the other recruitment actions: show the reason to the user
     res.status(500).json({
       success: false,
-      message: "Server Error",
+      message: error.message || "Server Error",
     });
+  } finally {
+    // Never leave a Chromium process running after an error
+    if (browser) await browser.close().catch(() => {});
   }
 };
+
 
 const getAllRecruitments = async (req, res) => {
   try {
@@ -703,6 +563,13 @@ const getAllRecruitments = async (req, res) => {
           // signedPayload.fundHeadAmount is only the value at submission.
 
           liveFundAmount,
+
+          // total fund the PI registered on the project
+          totalFundReceived:
+            project?.piSubmission?.signedPayload?.totalFundReceived,
+
+          // every head of the project, for the fund table on the cards
+          projectFunds: getProjectFunds(project),
 
           // once blocked, the live balance already excludes the request
 
@@ -1120,6 +987,14 @@ const drrdAction = async (req, res) => {
       payload,
     });
 
+    // Approved and sent out: create the final signed approval letter for the
+    // PI and the Media Cell. Done before saving, so if it fails nothing is
+    // recorded and DRRD can simply try again.
+    if (action === "SEND_TO_PI" && recruitment.status === "Approved") {
+      recruitment.finalApprovalLetterPath =
+        await generateFinalApprovalLetter(recruitment);
+    }
+
     await recruitment.save();
 
     res.status(200).json({
@@ -1481,23 +1356,21 @@ const getMediaCellRequests = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      recruitments: recruitments.map((r) => {
-        const data = { ...r.toObject(), stage: getStage(r) };
-        data.formHash = computeFormHash(r)
+      recruitments: await Promise.all(
+        recruitments.map(async (r) => {
+          const data = { ...r.toObject(), stage: getStage(r) };
+          data.formHash = computeFormHash(r);
 
-        // Media Cell has no use for fund details (response only; the
-        // stored signedPayload is untouched, so verification is unaffected)
-        delete data.fundCheck;
-        delete data.fundBlocked;
+          // Same fund details as the other desks: requested amount,
+          // positions and every head of the project
+          const project = await findProjectByCode(
+            getSignedPayload(r).projectCode,
+          );
+          data.projectFunds = getProjectFunds(project);
 
-        if (data.signedPayload) {
-          const { requestedAmount, fundHeadAmount, fundHead, ...rest } =
-            data.signedPayload;
-          data.signedPayload = rest;
-        }
-
-        return data;
-      }),
+          return data;
+        }),
+      ),
     });
   } catch (error) {
     console.error("Media cell requests error:", error);
@@ -1603,7 +1476,6 @@ const mediaCellAction = async (req, res) => {
 export {
   verifyRecruitmentHistory,
   verifyRecruitmentPISignature,
-  generateApprovalLetter,
   createRecruitmentAdvertisement,
   getAllRecruitments,
   approveRecruitment,

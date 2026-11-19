@@ -9,8 +9,16 @@ import {
 import { STAGE_LABELS, computeFormHash } from "../../utils/recruitmentWorkflow";
 import DecisionModal from "../../components/DecisionModel";
 import WorkflowTracker from "../../components/WorkflowTracker";
+import RecruitmentFundDetails from "../../components/RecruitmentFundDetails";
 import PreviousSignaturesCheck from "../../components/PreviousSignaturesCheck";
 import { usePreviousSignatureChecks } from "../../utils/useHistoryVerification";
+import {
+  CountBadge,
+  PendingAlert,
+  REFRESH_MS,
+} from "../../components/PendingNotice";
+import OfferRequestsPanel from "../../components/OfferRequestsPanel";
+import { needsOfferAction } from "../../utils/offerWorkflow";
 
 // DORD (Dean of R&D) - final approval desk of the recruitment workflow:
 // PI -> DRRD -> R&D -> DRRD -> DORD -> DRRD -> PI
@@ -44,13 +52,6 @@ const getBadgeColor = (status = "") => {
   }
 };
 
-// Once R&D blocks the fund, the live balance excludes it
-const getCurrentBalance = (recruitment) =>
-  recruitment.fundBlocked
-    ? (recruitment.liveFundAmount || 0) +
-      (recruitment.signedPayload?.requestedAmount || 0)
-    : recruitment.liveFundAmount || 0;
-
 const getDeanDecision = (recruitment) =>
   recruitment.history?.find(
     (h) =>
@@ -81,17 +82,6 @@ function StatCard({ label, value, color }) {
   );
 }
 
-function AmountBox({ label, value, tone }) {
-  return (
-    <div className={`rounded-xl p-3 ${tone.box}`}>
-      <p className="text-xs text-gray-500">{label}</p>
-      <p className={`text-sm font-bold mt-1 break-words ${tone.text}`}>
-        {value}
-      </p>
-    </div>
-  );
-}
-
 export default function DashboardDORD() {
   const [recruitments, setRecruitments] = useState([]);
   const [filter, setFilter] = useState("Awaiting");
@@ -106,9 +96,10 @@ export default function DashboardDORD() {
   // FETCH DATA
   // ======================================
 
-  const fetchData = async () => {
+  // silent: background refresh without the loading state
+  const fetchData = async ({ silent } = {}) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError("");
 
       const res = await axiosInstance.get(`/api/recruitment`);
@@ -116,14 +107,45 @@ export default function DashboardDORD() {
       setRecruitments(res.data.recruitments || []);
     } catch (err) {
       console.error(err);
-      setError(err.response?.data?.message || "Failed to load data");
+      if (!silent) {
+        setError(err.response?.data?.message || "Failed to load data");
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     fetchData();
+
+    // Keep the pending notification fresh while the dashboard stays open
+    const timer = setInterval(() => fetchData({ silent: true }), REFRESH_MS);
+    return () => clearInterval(timer);
+  }, []);
+
+  const pendingCount = recruitments.filter(awaitingDean).length;
+
+  // Section: "ads" (advertisements, phase 1) or "offers" (offer letters)
+  const [section, setSection] = useState("ads");
+
+  // Offer letter requests waiting for the Dean's approval
+  const [offerCount, setOfferCount] = useState(0);
+
+  const fetchOfferCount = () =>
+    axiosInstance
+      .get(`/api/offers`)
+      .then((res) =>
+        setOfferCount(
+          (res.data.offers || []).filter((o) => needsOfferAction(o, "DORD"))
+            .length,
+        ),
+      )
+      .catch((err) => console.error(err));
+
+  useEffect(() => {
+    fetchOfferCount();
+    const timer = setInterval(fetchOfferCount, REFRESH_MS);
+    return () => clearInterval(timer);
   }, []);
 
   // ======================================
@@ -247,6 +269,49 @@ export default function DashboardDORD() {
         <p className="bg-red-100 text-red-700 p-3 rounded-lg mb-6">{error}</p>
       )}
 
+      {/* Offer letter requests (phase 2) waiting for this desk */}
+
+      <PendingAlert
+        count={offerCount}
+        title="pending action"
+        label="offer letter request"
+        onClick={() => setSection("offers")}
+      />
+
+      {/* Sections: advertisements (phase 1) | offer letters (phase 2) */}
+
+      <div className="flex flex-wrap gap-3 mb-6 border-b border-gray-300 pb-4">
+        {[
+          { key: "ads", label: "Advertisement Requests", count: pendingCount },
+          { key: "offers", label: "Offer Letter Requests", count: offerCount },
+        ].map((item) => (
+          <button
+            key={item.key}
+            onClick={() => setSection(item.key)}
+            className={`px-5 py-2 rounded-lg font-semibold transition inline-flex items-center ${
+              section === item.key ? "bg-gray-800 text-white" : "bg-white border"
+            }`}
+          >
+            {item.label}
+            <CountBadge count={item.count} />
+          </button>
+        ))}
+      </div>
+
+      {section === "offers" && (
+        <OfferRequestsPanel role="DORD" onChange={fetchOfferCount} />
+      )}
+
+      {section === "ads" && (
+        <>
+      {/* Pending approvals alert */}
+
+      <PendingAlert
+        count={pendingCount}
+        label="recruitment request"
+        onClick={() => setFilter("Awaiting")}
+      />
+
       {/* Stats */}
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
@@ -276,13 +341,14 @@ export default function DashboardDORD() {
             <button
               key={item.key}
               onClick={() => setFilter(item.key)}
-              className={`px-4 py-1.5 rounded-lg text-sm font-medium transition ${
+              className={`px-4 py-1.5 rounded-lg text-sm font-medium transition inline-flex items-center ${
                 filter === item.key
                   ? "bg-gray-800 text-white"
                   : "bg-white border"
               }`}
             >
               {item.label}
+              {item.key === "Awaiting" && <CountBadge count={pendingCount} />}
             </button>
           ))}
         </div>
@@ -319,8 +385,6 @@ export default function DashboardDORD() {
                 // rejection stays allowed for tampered requests
                 const chainCheck = chainChecks[recruitment._id];
                 const approveDisabled = chainCheck?.status !== "valid";
-
-                const remainingFund = recruitment.remainingFund || 0;
 
                 return (
                   <div
@@ -366,41 +430,28 @@ export default function DashboardDORD() {
                       </p>
 
                       <p>
+                        <span className="font-semibold">Requested:</span>{" "}
+                        {formatAmount(data.requestedAmount)}
+                      </p>
+
+                      <p>
                         <span className="font-semibold">Submitted:</span>{" "}
                         {formatDate(recruitment.createdAt)}
                       </p>
                     </div>
 
-                    {/* Fund position the Dean is approving against */}
+                    {/* Fund position the Dean is approving against:
+                        positions breakdown + all fund heads (same as R&D) */}
 
-                    <div className="grid grid-cols-3 gap-2 mt-4">
-                      <AmountBox
-                        label="Current balance"
-                        value={formatAmount(getCurrentBalance(recruitment))}
-                        tone={{ box: "bg-blue-50", text: "text-blue-700" }}
-                      />
-                      <AmountBox
-                        label="Requested"
-                        value={formatAmount(data.requestedAmount)}
-                        tone={{ box: "bg-orange-50", text: "text-orange-600" }}
-                      />
-                      <AmountBox
-                        label="After approval"
-                        value={formatAmount(remainingFund)}
-                        tone={{
-                          box: remainingFund < 0 ? "bg-red-50" : "bg-green-50",
-                          text:
-                            remainingFund < 0
-                              ? "text-red-600"
-                              : "text-green-700",
-                        }}
-                      />
+                    <div className="mt-4">
+                      <RecruitmentFundDetails recruitment={recruitment} />
                     </div>
 
                     {/* Documents to review */}
 
                     {(recruitment.recruitmentAdPath ||
-                      recruitment.approvalLetterPath) && (
+                      recruitment.approvalLetterPath ||
+                      recruitment.attachment) && (
                       <div className="flex flex-wrap gap-4 mt-4 text-sm">
                         {recruitment.recruitmentAdPath && (
                           <a
@@ -424,6 +475,16 @@ export default function DashboardDORD() {
                           </a>
                         )}
 
+                        {recruitment.attachment && (
+                          <a
+                            href={recruitment.attachment}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-blue-600 hover:underline"
+                          >
+                            Application Form
+                          </a>
+                        )}
                       </div>
                     )}
 
@@ -513,7 +574,7 @@ export default function DashboardDORD() {
                       onClick={() => toggleExpanded(recruitment._id)}
                       className="btn-primary mt-3 w-full"
                     >
-                      {expanded ? "Hide Details" : "View Details"}
+                      {expanded ? "Hide Movement History" : "View Movement History"}
                     </button>
                   </div>
                 );
@@ -548,6 +609,8 @@ export default function DashboardDORD() {
         onClose={() => setDecision(null)}
         onConfirm={submitDecision}
       />
+        </>
+      )}
     </div>
   );
 }

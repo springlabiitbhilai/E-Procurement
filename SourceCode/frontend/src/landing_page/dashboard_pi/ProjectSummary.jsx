@@ -323,15 +323,48 @@ export default function ProjectSummary() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
           {Object.entries(projectData.divisionHeads || {}).map(
-            ([key, value]) => (
-              <div
-                key={key}
-                className="border rounded-xl p-4 bg-gray-50 hover:shadow transition"
-              >
-                <p className="text-gray-600 font-medium">{key}</p>
-                <p className="text-xl font-bold text-gray-800">₹{value}</p>
-              </div>
-            ),
+            ([key, value]) => {
+              // Total = sanctioned amount the PI signed (never changed).
+              // Blocked is kept separately in project.blockedFunds, so the
+              // signed data and its verification are not affected.
+              const total = Number(value) || 0;
+              const blocked = Number(project?.blockedFunds?.[key]) || 0;
+              const left = total - blocked;
+
+              return (
+                <div
+                  key={key}
+                  className="border rounded-xl p-4 bg-gray-50 hover:shadow transition"
+                >
+                  <p className="text-gray-600 font-medium">{key}</p>
+
+                  <div className="mt-2 space-y-1 text-sm">
+                    <p className="flex justify-between gap-2">
+                      <span className="text-gray-500">Total Sanctioned </span>
+                      <span className="font-semibold text-gray-800">
+                        ₹{total.toLocaleString()}
+                      </span>
+                    </p>
+                    <p className="flex justify-between gap-2">
+                      <span className="text-gray-500">Blocked</span>
+                      <span className="font-semibold text-orange-600">
+                        ₹{blocked.toLocaleString()}
+                      </span>
+                    </p>
+                    <p className="flex justify-between gap-2 border-t pt-1">
+                      <span className="text-gray-500">Available Amount</span>
+                      <span
+                        className={`text-lg font-bold ${
+                          left < 0 ? "text-red-600" : "text-green-700"
+                        }`}
+                      >
+                        ₹{left.toLocaleString()}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+              );
+            },
           )}
         </div>
       </div>

@@ -8,8 +8,10 @@ import {
 
 // Recruitment workflow:
 // PI -> DRRD (verify) -> R&D (fund check) -> DRRD (review)
-//    -> DORD (approve / reject) -> DRRD (dispatch) -> PI
+//    -> DORD (approve / reject) -> DRRD (dispatch) -> PI + MEDIA CELL
+//    -> PUBLISHED
 
+// Same 8 steps as the PI dashboard (MyRecruitmentRequests)
 export const WORKFLOW_STEPS = [
   { stage: "PI_SUBMISSION", label: "PI Submitted" },
   { stage: "DRRD_VERIFICATION", label: "DRRD Verification" },
@@ -17,7 +19,8 @@ export const WORKFLOW_STEPS = [
   { stage: "DRRD_REVIEW", label: "DRRD Review" },
   { stage: "DORD_APPROVAL", label: "DORD Approval" },
   { stage: "DRRD_DISPATCH", label: "DRRD Dispatch" },
-  { stage: "SENT_TO_PI", label: "Sent to PI" },
+  { stage: "SENT_TO_PI", label: "Sent to PI & Media Cell" },
+  { stage: "MEDIA_PUBLISH", label: "Website Upload" },
 ];
 
 export const STAGE_LABELS = {

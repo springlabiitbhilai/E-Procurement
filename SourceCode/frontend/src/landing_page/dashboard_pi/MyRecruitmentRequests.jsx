@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { axiosInstance } from "../../config/api";
 import BackButton from "../../components/BackButton";
 import { STAGE_LABELS } from "../../utils/recruitmentWorkflow";
@@ -195,7 +196,27 @@ const getBadgeColor = (label) => {
 };
 
 export default function MyRecruitmentRequests() {
+  const navigate = useNavigate();
   const [requests, setRequests] = useState([]);
+
+  // Phase 2: offer letter request per published advertisement
+  // (recruitmentId -> request); a rejected one can be submitted again
+  const [offerByAd, setOfferByAd] = useState({});
+
+  useEffect(() => {
+    axiosInstance
+      .get(`/api/offers/my`)
+      .then((res) => {
+        const map = {};
+        (res.data.requests || [])
+          .filter((r) => r.status !== "Rejected")
+          .forEach((r) => {
+            map[r.recruitmentId] = r;
+          });
+        setOfferByAd(map);
+      })
+      .catch((err) => console.error(err));
+  }, []);
   const [loading, setLoading] = useState(true);
   const [lineChecks, setLineChecks] = useState({}); // requestId -> { results }
 
@@ -256,6 +277,19 @@ export default function MyRecruitmentRequests() {
     return <p className="p-10">Loading...</p>;
   }
 
+  // Published advertisements still waiting for phase 2 (no submitted
+  // offer letter request; a saved draft still counts as waiting)
+  const offerTodo = requests
+    .filter(
+      (r) =>
+        r.stage === "PUBLISHED" &&
+        !["Pending", "Completed"].includes(offerByAd[r._id]?.status),
+    )
+    .map((r) => ({
+      request: r,
+      draft: offerByAd[r._id]?.status === "Draft",
+    }));
+
   return (
     <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6 md:p-8">
       <BackButton />
@@ -263,6 +297,54 @@ export default function MyRecruitmentRequests() {
       <h1 className="text-2xl sm:text-3xl font-bold text-gray-800 mb-6">
         My Recruitment Requests
       </h1>
+
+      {/* Phase 2 reminder: published advertisements whose offer letter
+          request has not been submitted yet */}
+      {offerTodo.length > 0 && (
+        <div
+          role="alert"
+          className="mb-6 p-4 rounded-xl border border-amber-300 bg-amber-50 text-amber-900"
+        >
+          <p className="font-semibold">
+            ⚠ Next step: request the offer letters for {offerTodo.length}{" "}
+            published advertisement{offerTodo.length > 1 ? "s" : ""}
+          </p>
+          <p className="text-sm mt-1">
+            After the interviews, fill the selection details, get the MoM
+            signed by the committee and submit the offer letter request.
+          </p>
+
+          <ul className="mt-3 space-y-2">
+            {offerTodo.map(({ request, draft }) => (
+              <li
+                key={request._id}
+                className="flex flex-wrap items-center justify-between gap-2 bg-white/70 rounded-lg px-3 py-2"
+              >
+                <span className="text-sm">
+                  <span className="font-medium">
+                    {request.signedPayload?.projectTitle}
+                  </span>{" "}
+                  ({request.signedPayload?.projectCode})
+                  {draft && (
+                    <span className="ml-2 text-xs text-amber-700">
+                      · draft saved
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    navigate(`/offer-letter-request/${request._id}`)
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 text-white text-sm font-medium hover:bg-amber-600"
+                >
+                  {draft ? "Continue draft" : "Start"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {requests.length === 0 && (
         <div className="bg-white rounded-xl p-10 text-center shadow">
@@ -278,6 +360,10 @@ export default function MyRecruitmentRequests() {
           const rejected = stage === "SENT_TO_PI" && request.status === "Rejected";
           const awaitingUpload = stage === "MEDIA_PUBLISH";
           const published = stage === "PUBLISHED";
+          // Published, but the offer letter request is not submitted yet
+          const waitingOffer =
+            published &&
+            !["Pending", "Completed"].includes(offerByAd[request._id]?.status);
           const approved = awaitingUpload || published || (dispatched && !rejected);
 
           // Latest rejection remark from DRRD, R&D or DORD
@@ -307,7 +393,18 @@ export default function MyRecruitmentRequests() {
           const steps = buildSteps(request, rejection);
 
           return (
-            <div key={request._id} className="bg-white rounded-2xl shadow p-6">
+            <div
+              key={request._id}
+              className={`bg-white rounded-2xl shadow p-6 ${
+                waitingOffer ? "ring-2 ring-amber-400" : ""
+              }`}
+            >
+              {/* Phase 2 not submitted yet for this published advertisement */}
+              {waitingOffer && (
+                <p className="mb-3 inline-block px-3 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-semibold">
+                  Next step: Offer Letters
+                </p>
+              )}
               <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3">
                 <div>
                   <h2 className="text-xl font-bold text-gray-800">
@@ -458,17 +555,82 @@ export default function MyRecruitmentRequests() {
                   </a>
                 )}
 
-                {request.approvalLetterPath && (
+                {/* Signed letter once DRRD has sent the approved file;
+                    before that (or for older requests) the draft */}
+                {(request.finalApprovalLetterPath ||
+                  request.approvalLetterPath) && (
                   <a
-                    href={request.approvalLetterPath}
+                    href={
+                      request.finalApprovalLetterPath ||
+                      request.approvalLetterPath
+                    }
                     target="_blank"
                     rel="noreferrer"
                     className="text-blue-600 hover:underline"
                   >
-                    Approval Letter
+                    {request.finalApprovalLetterPath
+                      ? "Approval Letter (Signed)"
+                      : "Approval Letter"}
+                  </a>
+                )}
+
+                {request.attachment && (
+                  <a
+                    href={request.attachment}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-blue-600 hover:underline"
+                  >
+                    Application Form
                   </a>
                 )}
               </div>
+
+              {/* Phase 2: after the advertisement is published and the
+                  interviews are done, request the offer letters */}
+              {published && (
+                <div className="mt-5 pt-4 border-t flex flex-wrap items-center gap-3">
+                  {offerByAd[request._id]?.status === "Draft" ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate(`/offer-letter-request/${request._id}`)
+                      }
+                      className="px-4 py-2 rounded-lg bg-amber-500 text-white text-sm font-medium hover:bg-amber-600"
+                    >
+                      Continue Offer Request (draft)
+                    </button>
+                  ) : offerByAd[request._id] ? (
+                    <>
+                      <span className="text-sm text-gray-700">
+                        Offer letter request:{" "}
+                        <span className="font-semibold">
+                          {offerByAd[request._id].status === "Completed"
+                            ? "Offer letters issued"
+                            : "In progress"}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => navigate("/my-offer-requests")}
+                        className="text-blue-600 text-sm hover:underline"
+                      >
+                        View
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate(`/offer-letter-request/${request._id}`)
+                      }
+                      className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700"
+                    >
+                      Request Offer Letters
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}

@@ -9,8 +9,14 @@ import {
 import { STAGE_LABELS } from "../../utils/recruitmentWorkflow";
 import DecisionModal from "../../components/DecisionModel";
 import WorkflowTracker from "../../components/WorkflowTracker";
+import RecruitmentFundDetails from "../../components/RecruitmentFundDetails";
 import PreviousSignaturesCheck from "../../components/PreviousSignaturesCheck";
 import { usePreviousSignatureChecks } from "../../utils/useHistoryVerification";
+import {
+  CountBadge,
+  PendingAlert,
+  REFRESH_MS,
+} from "../../components/PendingNotice";
 
 // MEDIA CELL - last desk of the recruitment workflow:
 // ... -> DRRD (dispatch) -> PI + MEDIA CELL (web upload) -> PUBLISHED
@@ -61,9 +67,10 @@ export default function DashboardMediaCell() {
   // FETCH DATA
   // ======================================
 
-  const fetchData = async () => {
+  // silent: background refresh without the loading state
+  const fetchData = async ({ silent } = {}) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError("");
 
       const res = await axiosInstance.get(`/api/recruitment/media/requests`);
@@ -71,15 +78,23 @@ export default function DashboardMediaCell() {
       setRecruitments(res.data.recruitments || []);
     } catch (err) {
       console.error(err);
-      setError(err.response?.data?.message || "Failed to load data");
+      if (!silent) {
+        setError(err.response?.data?.message || "Failed to load data");
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     fetchData();
+
+    // Keep the pending notification fresh while the dashboard stays open
+    const timer = setInterval(() => fetchData({ silent: true }), REFRESH_MS);
+    return () => clearInterval(timer);
   }, []);
+
+  const pendingCount = recruitments.filter(awaitingUpload).length;
 
   // ======================================
   // FILTER + SEARCH
@@ -195,6 +210,15 @@ export default function DashboardMediaCell() {
         <p className="bg-red-100 text-red-700 p-3 rounded-lg mb-6">{error}</p>
       )}
 
+      {/* Pending uploads alert */}
+
+      <PendingAlert
+        count={pendingCount}
+        title="pending upload"
+        label="recruitment advertisement"
+        onClick={() => setFilter("Pending")}
+      />
+
       {/* Stats */}
 
       <div className="grid grid-cols-2 gap-4 mb-8">
@@ -218,13 +242,14 @@ export default function DashboardMediaCell() {
             <button
               key={item.key}
               onClick={() => setFilter(item.key)}
-              className={`px-4 py-1.5 rounded-lg text-sm font-medium transition ${
+              className={`px-4 py-1.5 rounded-lg text-sm font-medium transition inline-flex items-center ${
                 filter === item.key
                   ? "bg-gray-800 text-white"
                   : "bg-white border"
               }`}
             >
               {item.label}
+              {item.key === "Pending" && <CountBadge count={pendingCount} />}
             </button>
           ))}
         </div>
@@ -299,6 +324,16 @@ export default function DashboardMediaCell() {
                       </p>
 
                       <p>
+                        <span className="font-semibold">Fund Head:</span>{" "}
+                        {data.fundHead || "-"}
+                      </p>
+
+                      <p>
+                        <span className="font-semibold">Requested:</span>{" "}
+                        ₹{Number(data.requestedAmount || 0).toLocaleString()}
+                      </p>
+
+                      <p>
                         <span className="font-semibold">Interview:</span>{" "}
                         {data.interviewDate || "-"}
                         {data.interviewMode && ` (${data.interviewMode})`}
@@ -318,6 +353,12 @@ export default function DashboardMediaCell() {
                       )}
                     </div>
 
+                    {/* Positions breakdown + all fund heads (same as R&D) */}
+
+                    <div className="mt-4">
+                      <RecruitmentFundDetails recruitment={recruitment} />
+                    </div>
+
                     {/* Files to upload on the website */}
 
                     <div className="flex flex-wrap gap-3 mt-4">
@@ -333,15 +374,35 @@ export default function DashboardMediaCell() {
                         </a>
                       )}
 
-                      {recruitment.approvalLetterPath && (
+                      {/* Signed letter (with the approval trail); older
+                          requests have only the draft */}
+                      {(recruitment.finalApprovalLetterPath ||
+                        recruitment.approvalLetterPath) && (
                         <a
-                          href={recruitment.approvalLetterPath}
+                          href={
+                            recruitment.finalApprovalLetterPath ||
+                            recruitment.approvalLetterPath
+                          }
                           target="_blank"
                           rel="noreferrer"
                           download
                           className="px-3 py-1.5 rounded-lg text-sm font-medium text-white bg-blue-600 hover:bg-blue-700"
                         >
-                          Download Approval Letter
+                          {recruitment.finalApprovalLetterPath
+                            ? "Download Signed Approval Letter"
+                            : "Download Approval Letter"}
+                        </a>
+                      )}
+
+                      {recruitment.attachment && (
+                        <a
+                          href={recruitment.attachment}
+                          target="_blank"
+                          rel="noreferrer"
+                          download
+                          className="px-3 py-1.5 rounded-lg text-sm font-medium text-white bg-blue-600 hover:bg-blue-700"
+                        >
+                          Download Application Form
                         </a>
                       )}
                     </div>
@@ -395,7 +456,7 @@ export default function DashboardMediaCell() {
                       onClick={() => toggleExpanded(recruitment._id)}
                       className="btn-primary mt-3 w-full"
                     >
-                      {expanded ? "Hide Details" : "View Details"}
+                      {expanded ? "Hide Movement History" : "View Movement History"}
                     </button>
                   </div>
                 );

@@ -13,6 +13,7 @@ import projectRoutes from "./routes/projectsRoutes.js";
 import fileRoutes from "./routes/fileRoutes.js";
 // import fundBookingRoutes from "./routes/fundBookingRoutes.js";
 import recruitmentRoutes from "./routes/recruitmentRoutes.js";
+import offerRoutes from "./routes/offerRoutes.js";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -214,6 +215,25 @@ app.post("/api/login", async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// My public key: lets the browser check that an uploaded signing key belongs
+// to the logged-in account before submitting. Public keys are not secret.
+// ---------------------------------------------------------------------------
+app.get("/api/my-public-key", auth(), async (req, res) => {
+  try {
+    const user = await User.findById(req.user.id).select("publicKey");
+
+    if (!user?.publicKey) {
+      return res.status(404).json({ message: "Public key not found" });
+    }
+
+    res.json({ publicKey: user.publicKey });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Server error" });
+  }
+});
+
 app.post("/purchase/submit", async (req, res) => {
   try {
     const form = req.body;
@@ -264,6 +284,7 @@ app.use("/api/projects", projectRoutes);
 app.use("/api/files", fileRoutes);
 // app.use("/api/fund-booking", fundBookingRoutes);
 app.use("/api/recruitment", recruitmentRoutes);
+app.use("/api/offers", offerRoutes);
 
 // SERVER RUN
 const PORT = process.env.PORT || 5000;

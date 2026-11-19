@@ -2,10 +2,8 @@ import express from "express";
 const router = express.Router();
 import { upload } from "../middleware/upload.js";
 import { auth } from "../middleware/auth.js";
-import Recruitment from "../models/recruitmentModel.js";
 
 import {
-  generateApprovalLetter,
   createRecruitmentAdvertisement,
   getAllRecruitments,
   approveRecruitment,
@@ -23,8 +21,8 @@ import {
 // PI ROUTES
 // ======================================
 
-router.post("/generate-approval-letter", auth(["PI"]), generateApprovalLetter);
-
+// Creates the request and generates both the advertisement and the
+// approval letter from the signed payload
 router.post(
   "/create-advertisement",
   auth(["PI"]),
@@ -70,36 +68,6 @@ router.get(
   auth(["PI", "DRRD", "RND", "DORD", "MEDIA_CELL"]),
   verifyRecruitmentPISignature,
 );
-
-router.put("/:id/approval-letter", async (req, res) => {
-  try {
-    const { id } = req.params;
-
-    const { approvalLetterPath } = req.body;
-
-    const recruitment = await Recruitment.findByIdAndUpdate(
-      id,
-      {
-        approvalLetterPath,
-      },
-      {
-        new: true,
-      },
-    );
-
-    res.status(200).json({
-      success: true,
-      recruitment,
-    });
-  } catch (error) {
-    console.error(error);
-
-    res.status(500).json({
-      success: false,
-      message: "Server Error",
-    });
-  }
-});
 
 // ======================================
 // MEDIA CELL ROUTES
