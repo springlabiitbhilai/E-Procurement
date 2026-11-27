@@ -9,6 +9,8 @@ export default function PublicRoute({ children }) {
     if (role === "RND") return <Navigate to="/rnd-dashboard" replace />;
     if (role === "DORD") return <Navigate to="/DORD-dashboard" replace />;
     if (role === "DRRD") return <Navigate to="/DRRD-dashboard" replace />;
+    if (role === "MEDIA_CELL")
+      return <Navigate to="/media-cell-dashboard" replace />;
   }
 
   return children;

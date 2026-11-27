@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import CryptoJS from "crypto-js";
 import { axiosInstance } from "../../config/api";
 import { Icon } from "../../components/Icons";
 import {
@@ -22,8 +21,11 @@ const DEPARTMENTS = [
   "ITIS",
 ];
 
+// Desks that need the invitation code given by the administrator
+const OFFICER_ROLES = ["DRRD", "DORD", "RND", "MEDIA_CELL"];
+
 const PASSWORD_RULES = [
-  { key: "length", label: "6+ characters" },
+  { key: "length", label: "8+ characters" },
   { key: "uppercase", label: "Uppercase" },
   { key: "lowercase", label: "Lowercase" },
   { key: "number", label: "Number" },
@@ -31,7 +33,7 @@ const PASSWORD_RULES = [
 ];
 
 const getPasswordChecks = (password) => ({
-  length: password.length >= 6,
+  length: password.length >= 8,
   uppercase: /[A-Z]/.test(password),
   lowercase: /[a-z]/.test(password),
   number: /[0-9]/.test(password),
@@ -66,6 +68,7 @@ export default function SignupPage() {
     role: "",
     password: "",
     confirmPassword: "",
+    inviteCode: "",
   });
 
   const [error, setError] = useState("");
@@ -101,8 +104,9 @@ export default function SignupPage() {
 
     if (!form.password) {
       newErrors.password = "Password is required";
-    } else if (form.password.length < 6) {
-      newErrors.password = "Password must be at least 6 characters";
+    } else if (!Object.values(getPasswordChecks(form.password)).every(Boolean)) {
+      newErrors.password =
+        "Use 8+ characters with an uppercase letter, a lowercase letter, a number and a symbol";
     }
 
     if (!form.confirmPassword) {
@@ -123,15 +127,15 @@ export default function SignupPage() {
     try {
       setLoading(true);
 
-      // The password is hashed in the browser before it is sent
-      const hashedPassword = CryptoJS.SHA256(form.password).toString();
+      // The password goes over HTTPS as typed; the server hashes it with bcrypt
       const email = form.email.trim();
+      const { inviteCode, ...fields } = form;
+      const code = inviteCode.trim();
 
       const res = await axiosInstance.post(`/api/signup`, {
-        ...form,
+        ...fields,
         email,
-        password: hashedPassword,
-        confirmPassword: hashedPassword,
+        ...(OFFICER_ROLES.includes(form.role) && code && { inviteCode: code }),
       });
 
       if (res.data.success) {
@@ -222,6 +226,18 @@ export default function SignupPage() {
           ))}
         </SelectField>
       </div>
+
+      {OFFICER_ROLES.includes(form.role) && (
+        <PasswordField
+          label="Invitation code"
+          name="inviteCode"
+          autoComplete="off"
+          placeholder="Given by the administrator"
+          value={form.inviteCode}
+          onChange={handleChange}
+          error={errors.inviteCode}
+        />
+      )}
 
       <div className="auth-pw-group">
         <div className="auth-row auth-row--pw">

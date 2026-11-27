@@ -19,6 +19,7 @@ import MyRecruitmentRequests from "./landing_page/dashboard_pi/MyRecruitmentRequ
 import DashboardMediaCell from "./landing_page/dashboard_MediaCell/DashboardMediaCell";
 import OfferLetterRequestForm from "./landing_page/process_forms/OfferLetterRequestForm";
 import MyOfferRequests from "./landing_page/dashboard_pi/MyOfferRequests";
+import FundReleasePage from "./landing_page/dashboard_pi/FundReleasePage";
 
 function App() {
   return (
@@ -81,10 +82,38 @@ function App() {
           }
         />
 
-        <Route path="/projects" element={<ProjectRegistrationForm />} />
-        <Route path="/summary/:id" element={<ProjectSummary />} />
-        <Route path="/fund-booking/:id" element={<FundBookingPage />} />
-        <Route path="/project-registration-status" element={<ProjectRegistrationStatus />} />
+        <Route
+          path="/projects"
+          element={
+            <ProtectedRoute allowedRole="PI">
+              <ProjectRegistrationForm />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/summary/:id"
+          element={
+            <ProtectedRoute allowedRoles={["PI", "RND"]}>
+              <ProjectSummary />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/fund-booking/:id"
+          element={
+            <ProtectedRoute allowedRole="PI">
+              <FundBookingPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/project-registration-status"
+          element={
+            <ProtectedRoute allowedRole="PI">
+              <ProjectRegistrationStatus />
+            </ProtectedRoute>
+          }
+        />
         <Route
           path="/my-recruitment-requests"
           element={
@@ -107,6 +136,14 @@ function App() {
           element={
             <ProtectedRoute allowedRole="PI">
               <MyOfferRequests />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/fund-release"
+          element={
+            <ProtectedRoute allowedRole="PI">
+              <FundReleasePage />
             </ProtectedRoute>
           }
         />

@@ -17,8 +17,10 @@ import {
   getOfferDeanDecision,
   offerDurationInMonths,
   offerCandidateAmount,
+  holdsFund,
 } from "../utils/offerWorkflow";
 import DecisionModal from "./DecisionModel";
+import OfferFundSummary from "./OfferFundSummary";
 import PreviousSignaturesCheck from "./PreviousSignaturesCheck";
 import SignatureBadge from "./SignatureBadge";
 
@@ -92,100 +94,6 @@ const ACTION_DESCRIPTION = {
   SEND_TO_PI: "The rejected request is returned to the PI.",
 };
 
-// Fund position of the project: every head + the whole project
-function OfferFundTable({ offer }) {
-  const funds = offer.projectFunds;
-  const fundHead = offer.signedPayload?.fundHead;
-
-  if (!funds) return null;
-
-  const heads = Object.entries(funds.divisionHeads || {}).map(([head, amount]) => {
-    const total = Number(amount) || 0;
-    const booked = Number(funds.blockedFunds?.[head]) || 0;
-    const utilised = Number(funds.utilisedFunds?.[head]) || 0;
-    return { head, total, booked, utilised, closing: total - booked - utilised };
-  });
-
-  const sum = (key) => heads.reduce((s, h) => s + h[key], 0);
-  const columns = [
-    ...heads,
-    {
-      head: "Total Fund Received",
-      total: funds.totalFundReceived,
-      booked: sum("booked"),
-      utilised: sum("utilised"),
-      closing: funds.totalFundReceived - sum("booked") - sum("utilised"),
-      projectTotal: true,
-    },
-  ];
-
-  const rows = [
-    { key: "total", label: "Fund Available", color: "" },
-    { key: "booked", label: "Fund Booked", color: "text-orange-600" },
-    { key: "utilised", label: "Fund Utilised", color: "text-purple-700" },
-    { key: "closing", label: "Closing Balance" },
-  ];
-
-  return (
-    <div>
-      <p className="font-semibold mb-1 text-sm">All Fund Heads</p>
-      <div className="overflow-x-auto rounded-lg border">
-        <table className="w-full text-xs">
-          <thead className="bg-gray-50 text-gray-500">
-            <tr>
-              <th className="px-2 py-1.5" />
-              {columns.map((col) => (
-                <th
-                  key={col.head}
-                  className={`text-right font-medium px-2 py-1.5 align-bottom max-w-[7rem] break-words ${
-                    col.projectTotal
-                      ? "bg-purple-50 text-purple-700 font-semibold"
-                      : col.head === fundHead
-                        ? "bg-blue-50 text-blue-700 font-semibold"
-                        : ""
-                  }`}
-                >
-                  {col.head.replace(/\//g, "/​")}
-                  {col.head === fundHead && <span className="block">(requested)</span>}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.key} className="border-t">
-                <th className="text-left font-medium text-gray-500 px-2 py-1.5 whitespace-nowrap">
-                  {row.label}
-                </th>
-                {columns.map((col) => (
-                  <td
-                    key={col.head}
-                    className={`px-2 py-1.5 text-right whitespace-nowrap ${
-                      row.key === "closing"
-                        ? col.closing < 0
-                          ? "text-red-600"
-                          : "text-green-700"
-                        : row.color
-                    } ${
-                      col.projectTotal
-                        ? "bg-purple-50 font-semibold"
-                        : col.head === fundHead
-                          ? "bg-blue-50 font-semibold"
-                          : ""
-                    }`}
-                  >
-                    {formatAmount(col[row.key])}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
 const buildSteps = (offer) => {
   if (offer.status === "Rejected") {
     return [
@@ -202,7 +110,8 @@ const buildSteps = (offer) => {
   }));
 };
 
-export default function OfferRequestsPanel({ role, onChange }) {
+// refreshKey: bumped by the dashboard's Refresh button to reload the list
+export default function OfferRequestsPanel({ role, onChange, refreshKey = 0 }) {
   const [offers, setOffers] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -234,7 +143,7 @@ export default function OfferRequestsPanel({ role, onChange }) {
 
   useEffect(() => {
     fetchOffers();
-  }, []);
+  }, [refreshKey]);
 
   // Verify the signature chain of every request (re-run when a step is added)
   const chainKey = offers.map((o) => `${o._id}:${o.history?.length || 0}`).join(",");
@@ -352,7 +261,9 @@ export default function OfferRequestsPanel({ role, onChange }) {
         description:
           action === "JOINED"
             ? `${c.name} joined on ${joiningDates[`${offer._id}:${candidateIndex}`]}.`
-            : `${c.name} did not join. ${formatAmount(offerCandidateAmount(c))} will be added back to "${form.fundHead}".`,
+            : holdsFund(offer)
+              ? `${c.name} did not join. Their ${formatAmount(offerCandidateAmount(c))} stays blocked and can then be returned to the PI from the Fund Release tab.`
+              : `${c.name} did not join. ${formatAmount(offerCandidateAmount(c))} will be added back to the project fund.`,
         showReason: false,
         requireReason: false,
       };
@@ -360,13 +271,11 @@ export default function OfferRequestsPanel({ role, onChange }) {
 
     const description =
       action === "FUND_AVAILABLE"
-        ? `Confirms that ${formatAmount(offer.totalAmount)} is available on "${form.fundHead}". The request goes back to DRRD.`
+        ? `Confirms that ${formatAmount(offer.totalAmount)} is available for these offers. The request goes back to DRRD.`
         : action === "OFFERS_ISSUED"
-          ? `Confirm that the offer letters were emailed to the candidates. ${formatAmount(offer.totalAmount)} will be deducted from "${form.fundHead}"${
-              offer.phase1Booked
-                ? ` and the advertisement's booking of ${formatAmount(offer.phase1Booked)} released`
-                : ""
-            }. The request will be completed.`
+          ? `Confirm that the offer letters were emailed to the candidates. ${formatAmount(
+              Math.max(Number(offer.phase1Booked) || 0, Number(offer.totalAmount) || 0),
+            )} stays blocked. In the Fund Release tab you then deduct what each candidate who accepted will use and return the rest to the PI.`
           : ACTION_DESCRIPTION[action];
 
     const label = getActions(offer).find((a) => a.action === action)?.label;
@@ -400,14 +309,6 @@ export default function OfferRequestsPanel({ role, onChange }) {
             {item.label}
           </button>
         ))}
-
-        <button
-          onClick={fetchOffers}
-          disabled={loading}
-          className="ml-auto px-4 py-1.5 rounded-lg text-sm font-medium bg-white border"
-        >
-          {loading ? "Refreshing..." : "Refresh"}
-        </button>
       </div>
 
       {error && <p className="bg-red-100 text-red-700 p-3 rounded-lg mb-6">{error}</p>}
@@ -428,6 +329,8 @@ export default function OfferRequestsPanel({ role, onChange }) {
           const expanded = expandedId === offer._id;
           const chainCheck = chainChecks[offer._id];
           const chainVerified = chainCheck?.status === "valid";
+          // Desk actions (joining is marked in the table, the fund is settled
+          // in the Fund Release tab)
           const myTurn = needsOfferAction(offer, role) && pendingJoining(offer) === 0;
           const sufficient =
             Number(offer.totalAmount) <= Number(offer.headAvailable) + Number(offer.phase1Booked);
@@ -461,7 +364,7 @@ export default function OfferRequestsPanel({ role, onChange }) {
               </div>
 
               {/* Amounts */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-4 text-sm">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-4 text-sm">
                 <div className="rounded-lg bg-gray-50 p-2">
                   <p className="text-xs text-gray-500">Approved in phase 1</p>
                   <p className="font-semibold">{formatAmount(offer.approvedAmount)}</p>
@@ -469,10 +372,6 @@ export default function OfferRequestsPanel({ role, onChange }) {
                 <div className="rounded-lg bg-blue-50 p-2">
                   <p className="text-xs text-gray-500">Offers total</p>
                   <p className="font-semibold text-blue-700">{formatAmount(offer.totalAmount)}</p>
-                </div>
-                <div className="rounded-lg bg-gray-50 p-2">
-                  <p className="text-xs text-gray-500">Fund head</p>
-                  <p className="font-semibold">{form.fundHead}</p>
                 </div>
               </div>
 
@@ -541,13 +440,15 @@ export default function OfferRequestsPanel({ role, onChange }) {
                                     >
                                       Joined
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => openJoining(offer, index, "NOT_JOINED")}
-                                      className="px-2 py-0.5 rounded bg-red-600 text-white"
-                                    >
-                                      Did not join
-                                    </button>
+                                    {offer.fundPosition?.candidates?.[index]?.deducted == null && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openJoining(offer, index, "NOT_JOINED")}
+                                        className="px-2 py-0.5 rounded bg-red-600 text-white"
+                                      >
+                                        Did not join
+                                      </button>
+                                    )}
                                   </div>
                                 </div>
                               )}
@@ -558,11 +459,6 @@ export default function OfferRequestsPanel({ role, onChange }) {
                     })}
                   </tbody>
                 </table>
-              </div>
-
-              {/* Fund position */}
-              <div className="mt-4">
-                <OfferFundTable offer={offer} />
               </div>
 
               {/* R&D fund check result */}
@@ -578,7 +474,8 @@ export default function OfferRequestsPanel({ role, onChange }) {
                 </p>
               )}
 
-              {offer.status === "Completed" && (
+              {/* Older requests: money moved when the offers were issued */}
+              {offer.status === "Completed" && !holdsFund(offer) && offer.fundDeducted != null && (
                 <p className="mt-2 text-sm text-purple-700">
                   <span className="font-semibold">Deducted:</span>{" "}
                   {formatAmount(offer.fundDeducted)}
@@ -587,13 +484,24 @@ export default function OfferRequestsPanel({ role, onChange }) {
                 </p>
               )}
 
-              {/* Documents */}
+              {/* Fund held after the offer letters, settled by R&D */}
+              {holdsFund(offer) && (
+                <OfferFundSummary
+                  position={offer.fundPosition}
+                  note={
+                    role === "RND"
+                      ? "Deduct each candidate's amount and return the rest to the PI in the Fund Release tab."
+                      : "R&D deducts what the candidates use and returns the rest to the PI."
+                  }
+                />
+              )}
+
+              {/* Documents (phase 1 papers - Dean's prior approval and the
+                  advertisement - are not shown here in phase 2) */}
               <div className="flex flex-wrap gap-4 mt-4 text-sm">
                 {[
                   ["Signed MoM", offer.momPath],
                   ["Request Letter", offer.requestLetterPath],
-                  ["Dean's Prior Approval", offer.deanPriorApprovalPath],
-                  ["Advertisement", offer.advertisementPath],
                 ]
                   .filter(([, url]) => url)
                   .map(([label, url]) => (
@@ -601,7 +509,7 @@ export default function OfferRequestsPanel({ role, onChange }) {
                       key={label}
                       href={url}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="text-blue-600 hover:underline"
                     >
                       {label}

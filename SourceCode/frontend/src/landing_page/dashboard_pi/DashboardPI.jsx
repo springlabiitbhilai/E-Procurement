@@ -2,6 +2,7 @@ import { useNavigate } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 import { axiosInstance } from "../../config/api";
 import { CountBadge } from "../../components/PendingNotice";
+import { fundActivityFromOffers, isMoneyBack } from "../../utils/rndFundActivity";
 
 // A project counts as "newly approved" if the PI hasn't seen it on this
 // dashboard before AND it was approved within this many days.
@@ -59,6 +60,8 @@ export default function DashboardPI() {
 
   // "Seen" list is stored per PI so two users on one browser don't clash
   const seenKey = `pi-seen-approved:${user?.email || user?.employeeId || fullName}`;
+  // Money R&D returned that this PI has not been told about yet
+  const seenFundKey = `pi-seen-fund-back:${user?.email || user?.employeeId || fullName}`;
 
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -69,6 +72,13 @@ export default function DashboardPI() {
   // Phase 2 reminder: published advertisements without a submitted offer
   // letter request (drafts still count as waiting)
   const [offerTodo, setOfferTodo] = useState([]);
+
+  // R&D returned money to the PI's projects (returns + left-early refunds)
+  const [moneyBack, setMoneyBack] = useState([]);
+  const [moneyBackOpen, setMoneyBackOpen] = useState(true);
+
+  // Bumped by the Refresh button to reload everything below
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     Promise.all([
@@ -87,14 +97,22 @@ export default function DashboardPI() {
             (r) => r.stage === "PUBLISHED" && !submitted.has(String(r._id)),
           ),
         );
+
+        // Money R&D gave back since the PI last looked (shown this visit)
+        const back = fundActivityFromOffers(offerRes.data.requests || []).filter(isMoneyBack);
+        const seen = readSeen(seenFundKey);
+        const fresh = back.filter((e) => !seen.includes(e.key) && isRecent(e.at));
+        if (fresh.length) setMoneyBack(fresh);
+        writeSeen(seenFundKey, [...new Set([...seen, ...back.map((e) => e.key)])]);
       })
       .catch((err) => console.error(err));
-  }, []);
+  }, [refreshKey, seenFundKey]);
 
   // Fetch approved projects and work out which ones are new
   useEffect(() => {
     const fetchProjects = async () => {
       try {
+        setLoading(true);
         const res = await axiosInstance.get(`/api/projects/approved`, {});
         const data = res.data || [];
         setProjects(data);
@@ -121,7 +139,7 @@ export default function DashboardPI() {
     };
 
     fetchProjects();
-  }, [seenKey]);
+  }, [seenKey, refreshKey]);
 
   // Search by project code, newest approvals first
   const filteredProjects = useMemo(() => {
@@ -156,25 +174,35 @@ export default function DashboardPI() {
             </p>
           </div>
 
-          {/* Search */}
-          <div className="flex items-center bg-white rounded-full px-4 py-2 w-full lg:w-80 shadow">
-            <span className="text-gray-400">🔍</span>
-            <input
-              type="text"
-              placeholder="Search project by code"
-              value={searchCode}
-              onChange={(e) => setSearchCode(e.target.value)}
-              className="flex-1 outline-none text-sm px-2 text-gray-800 bg-transparent"
-            />
-            {searchCode && (
-              <button
-                onClick={() => setSearchCode("")}
-                className="text-gray-400 hover:text-gray-600 text-sm"
-                aria-label="Clear search"
-              >
-                ✕
-              </button>
-            )}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full lg:w-auto">
+            {/* Search */}
+            <div className="flex items-center bg-white rounded-full px-4 py-2 w-full lg:w-80 shadow">
+              <span className="text-gray-400">🔍</span>
+              <input
+                type="text"
+                placeholder="Search project by code"
+                value={searchCode}
+                onChange={(e) => setSearchCode(e.target.value)}
+                className="flex-1 outline-none text-sm px-2 text-gray-800 bg-transparent"
+              />
+              {searchCode && (
+                <button
+                  onClick={() => setSearchCode("")}
+                  className="text-gray-400 hover:text-gray-600 text-sm"
+                  aria-label="Clear search"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            <button
+              onClick={() => setRefreshKey((k) => k + 1)}
+              disabled={loading}
+              className="px-5 py-2 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 font-medium transition disabled:opacity-60"
+            >
+              {loading ? "Refreshing..." : "Refresh"}
+            </button>
           </div>
         </div>
 
@@ -236,6 +264,48 @@ export default function DashboardPI() {
         </div>
       )}
 
+
+      {/* R&D RETURNED MONEY */}
+      {moneyBack.length > 0 && moneyBackOpen && (
+        <div className="mb-6 flex items-start gap-4 rounded-2xl border border-green-300 bg-green-50 p-4 md:p-5 shadow-sm">
+          <div className="flex-1">
+            <p className="font-semibold text-green-900">
+              R&D returned {formatMoney(moneyBack.reduce((t, e) => t + e.amount, 0))} to your
+              project fund
+            </p>
+            <ul className="text-sm text-green-800 mt-1 space-y-0.5">
+              {moneyBack.map((e) => {
+                const project = projects.find(
+                  (p) => p.rndDecision?.signedPayload?.projectCode === e.projectCode,
+                );
+                return (
+                  <li key={e.key}>
+                    {formatMoney(e.amount)} to <b>{e.projectCode}</b> ({e.fundHead})
+                    {e.type === "REFUND" && e.candidateName && ` — ${e.candidateName} left early`}
+                    {" · "}
+                    {formatDate(e.at)}
+                    {project && (
+                      <button
+                        onClick={() => navigate(`/summary/${project._id}`)}
+                        className="ml-2 underline font-medium hover:text-green-950"
+                      >
+                        View
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+          <button
+            onClick={() => setMoneyBackOpen(false)}
+            className="text-green-700 hover:text-green-900 text-lg leading-none"
+            aria-label="Dismiss"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* PHASE 2 REMINDER: offer letters to request */}
       {offerTodo.length > 0 && (

@@ -3,8 +3,9 @@ import { useNavigate } from "react-router-dom";
 import { axiosInstance } from "../../config/api";
 import { getProjectData } from "../../utils/projectData";
 import RndFundCheckList from "./RndFundCheckList";
+import RndFundReleaseSection from "./RndFundReleaseSection";
 import OfferRequestsPanel from "../../components/OfferRequestsPanel";
-import { needsOfferAction } from "../../utils/offerWorkflow";
+import { needsOfferAction, needsFundSettlement } from "../../utils/offerWorkflow";
 
 // Same endpoint RndFundCheckList uses. Pending = stage "RND_FUND_CHECK"
 const RECRUITMENT_URL = "/api/recruitment";
@@ -48,6 +49,9 @@ export default function DashboardRND() {
     projects: 0,
     fundCheck: 0,
     offers: 0,
+    // Fund Release tab: offer letter funds to settle + PI release requests
+    offerFunds: 0,
+    piRequests: 0,
   });
 
   const fetchProjects = async (selectedStatus = "PENDING") => {
@@ -73,10 +77,11 @@ export default function DashboardRND() {
 
   // Fetch both pending counts. One failing request does not break the other.
   const fetchPendingCounts = async () => {
-    const [proj, fund, offers] = await Promise.allSettled([
+    const [proj, fund, offers, releases] = await Promise.allSettled([
       axiosInstance.get("/api/projects?status=PENDING"),
       axiosInstance.get(RECRUITMENT_URL),
       axiosInstance.get("/api/offers"),
+      axiosInstance.get("/api/fund-release"),
     ]);
 
     setPending((prev) => ({
@@ -95,6 +100,18 @@ export default function DashboardRND() {
               needsOfferAction(o, "RND"),
             ).length
           : prev.offers,
+      // Offer letter funds R&D can deduct / return now
+      offerFunds:
+        offers.status === "fulfilled"
+          ? (offers.value.data?.offers || []).filter(needsFundSettlement).length
+          : prev.offerFunds,
+      // PI release requests waiting for a decision
+      piRequests:
+        releases.status === "fulfilled"
+          ? (releases.value.data?.releases || []).filter(
+              (r) => r.status === "PENDING",
+            ).length
+          : prev.piRequests,
     }));
   };
 
@@ -125,20 +142,40 @@ export default function DashboardRND() {
     }
   };
 
-  const totalPending = pending.projects + pending.fundCheck + pending.offers;
+  const releaseCount = pending.offerFunds + pending.piRequests;
+  const totalPending =
+    pending.projects + pending.fundCheck + pending.offers + releaseCount;
+
+  // Header Refresh: reload the projects, the counts and the open tab
+  const [refreshKey, setRefreshKey] = useState(0);
+  const refreshAll = () => {
+    fetchProjects(status);
+    fetchPendingCounts();
+    setRefreshKey((k) => k + 1);
+  };
 
   return (
-    <div className="min-h-screen bg-[#d6e3da] p-6">
+    <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6">
       {/* Header */}
 
-      <div className="flex justify-between items-center mb-8">
+      <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-8">
         <div>
-          <h1 className="text-4xl font-bold text-gray-800">R&D Dashboard</h1>
+          <h1 className="text-3xl sm:text-4xl font-bold text-gray-800">
+            R&D Dashboard
+          </h1>
 
           <p className="text-gray-500">
             Verify project registrations and recruitment fund availability
           </p>
         </div>
+
+        <button
+          onClick={refreshAll}
+          disabled={loading}
+          className="btn-primary w-full sm:w-auto"
+        >
+          {loading ? "Refreshing..." : "Refresh"}
+        </button>
       </div>
 
       {/* Pending approvals alert */}
@@ -183,12 +220,22 @@ export default function DashboardRND() {
               {pending.offers > 1 ? "s" : ""}
             </button>
           )}
+
+          {releaseCount > 0 && (
+            <button
+              onClick={() => setView("releases")}
+              className="underline font-medium hover:text-amber-700"
+            >
+              {releaseCount} fund release task
+              {releaseCount > 1 ? "s" : ""}
+            </button>
+          )}
         </div>
       )}
 
       {/* View Tabs */}
 
-      <div className="flex gap-3 mb-6 border-b border-gray-300 pb-4">
+      <div className="flex flex-wrap gap-3 mb-6 border-b border-gray-300 pb-4">
         {[
           {
             key: "projects",
@@ -205,6 +252,11 @@ export default function DashboardRND() {
             label: "Offer Letters",
             count: pending.offers,
           },
+          {
+            key: "releases",
+            label: "Fund Release",
+            count: releaseCount,
+          },
         ].map((item) => (
           <button
             key={item.key}
@@ -220,11 +272,26 @@ export default function DashboardRND() {
       </div>
 
       {view === "fundCheck" && (
-        <RndFundCheckList onDecision={fetchPendingCounts} />
+        <RndFundCheckList
+          onDecision={fetchPendingCounts}
+          refreshKey={refreshKey}
+        />
       )}
 
       {view === "offers" && (
-        <OfferRequestsPanel role="RND" onChange={fetchPendingCounts} />
+        <OfferRequestsPanel
+          role="RND"
+          onChange={fetchPendingCounts}
+          refreshKey={refreshKey}
+        />
+      )}
+
+      {view === "releases" && (
+        <RndFundReleaseSection
+          counts={{ offerFunds: pending.offerFunds, piRequests: pending.piRequests }}
+          onChange={fetchPendingCounts}
+          refreshKey={refreshKey}
+        />
       )}
 
       {view === "projects" && (

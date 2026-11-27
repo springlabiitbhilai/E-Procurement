@@ -10,7 +10,7 @@ const TABS = [
 
 const COPY = {
   login: {
-    title: "Welcome back",
+    title: "Welcome",
     subtitle: "Use your IIT Bhilai email and the role you work in.",
     switchText: "New to E-Procura?",
     switchAction: "Create an account",

@@ -1,7 +1,18 @@
 import { useState, useEffect } from "react";
-import { useNavigate, useParams } from "react-router-dom";
-import BackButton from "../../components/BackButton";
 import Select from "react-select";
+import {
+  inputClass,
+  readOnlyClass,
+  primaryBtn,
+  dangerBtn,
+  fileInputClass,
+  successBoxClass,
+  Section,
+  Label,
+  FieldError,
+  FormHeader,
+  SubmitBar,
+} from "../../components/form";
 import {
   readPem,
   importPrivateKey,
@@ -134,7 +145,7 @@ export default function RndCodeCreationForm({ onClose }) {
 
     const signature = await signData(privateKey, payload);
 
-    const res = await axiosInstance.post(`/api/projects`, {
+    await axiosInstance.post(`/api/projects`, {
       ...formData,
       payload,
       signature,
@@ -155,63 +166,69 @@ export default function RndCodeCreationForm({ onClose }) {
 };
 
   return (
-    <div className="bg-white rounded-2xl shadow-xl p-4 sm:p-6 md:p-8">
-      <div className="flex justify-between items-center mb-4 md:mb-6">
-        <h2 className="text-lg sm:text-xl md:text-2xl font-semibold text-gray-700">
-          Create Project Code
-        </h2>
-
-        <button onClick={onClose} className="text-red-500 hover:text-red-700">
+    <div className="space-y-6">
+      <div className="flex justify-end">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close"
+          className={dangerBtn}
+        >
           ✕
         </button>
       </div>
 
+      <FormHeader
+        title="Create Project Code"
+        description="Pick the department to generate the code, choose the PI, then sign and send it to the PI."
+      />
+
       {success ? (
-        <div className="bg-green-100 border border-green-300 text-green-700 p-4 rounded-lg text-center">
+        <div className={`${successBoxClass} text-center`}>
           ✅ Project Successfully Created & Sent to PI
         </div>
       ) : (
-        <form
-          onSubmit={handleSubmit}
-          className="grid grid-cols-1 md:grid-cols-2 gap-6"
-        >
-          {/* Department */}
-          <div>
-            <label className="block text-sm font-medium text-gray-600 mb-1">
-              Department
-            </label>
+        <form onSubmit={handleSubmit} className="space-y-6">
+          {/* Department + Project Code */}
+          <Section
+            title="Project Code"
+            description="The code is generated from the department"
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <Label htmlFor="rc-department">Department</Label>
 
-            <select
-              name="department"
-              value={formData.department}
-              onChange={handleChange}
-              className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm font-medium text-gray-600 focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="">Select Department</option>
-              <option value="CSE">CSE</option>
-              <option value="ECE">ECE</option>
-              <option value="ELECTRICAL">ELECTRICAL</option>
-              <option value="MECHANICAL">MECHANICAL</option>
-              <option value="CIVIL">CIVIL</option>
-            </select>
-            {errors.department && (
-              <p className="text-red-500 text-sm">{errors.department}</p>
-            )}
-          </div>
+                <select
+                  id="rc-department"
+                  name="department"
+                  value={formData.department}
+                  onChange={handleChange}
+                  className={inputClass(errors.department)}
+                >
+                  <option value="">Select Department</option>
+                  <option value="CSE">CSE</option>
+                  <option value="ECE">ECE</option>
+                  <option value="ELECTRICAL">ELECTRICAL</option>
+                  <option value="MECHANICAL">MECHANICAL</option>
+                  <option value="CIVIL">CIVIL</option>
+                </select>
+                <FieldError message={errors.department} />
+              </div>
 
-          {/* Project Code */}
-          <div>
-            <label className="block text-sm font-medium text-gray-600 mb-1">
-              Project Code
-            </label>
+              {/* Project Code */}
+              <div>
+                <Label htmlFor="rc-projectCode">Project Code</Label>
 
-            <input
-              type="text"
-              value={loadingCode ? "Generating..." : formData.projectCode}
-              disabled
-              className="w-full bg-gray-100 border border-gray-300 rounded-lg px-4 py-2"
-            />
-          </div>
+                <input
+                  id="rc-projectCode"
+                  type="text"
+                  value={loadingCode ? "Generating..." : formData.projectCode}
+                  disabled
+                  className={readOnlyClass}
+                />
+              </div>
+            </div>
+          </Section>
 
           {/* Total Fund Received  */}
           {/* <div>
@@ -249,95 +266,112 @@ export default function RndCodeCreationForm({ onClose }) {
             )}
           </div> */}
 
-          {/* PI Employee ID */}
+          {/* PI */}
+          <Section
+            title="Principal Investigator"
+            description="The PI who will receive this project code"
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <Label htmlFor="rc-piName">PI Name</Label>
 
-          <div>
-            <label className="block text-sm font-medium text-gray-600 mb-1">
-              PI Name
-            </label>
+                <Select
+                  inputId="rc-piName"
+                  className="w-full text-sm"
+                  options={options}
+                  value={options.find((opt) => opt.value === formData.piName)}
+                  onChange={(selected) => {
+                    const selectedPI = piList.find(
+                      (pi) => pi.fullName === selected.value,
+                    );
 
-            <Select
-              className="w-full rounded-lg text-sm font-medium text-gray-600 focus:ring-blue-500"
-              options={options}
-              value={options.find((opt) => opt.value === formData.piName)}
-              onChange={(selected) => {
-                const selectedPI = piList.find(
-                  (pi) => pi.fullName === selected.value,
-                );
+                    setFormData((prev) => ({
+                      ...prev,
+                      piEmpId: selectedPI.employeeId,
+                      piName: selectedPI.fullName,
+                    }));
 
-                setFormData((prev) => ({
-                  ...prev,
-                  piEmpId: selectedPI.employeeId,
-                  piName: selectedPI.fullName,
-                }));
+                    // clear error (important UX improvement)
+                    setErrors((prev) => ({
+                      ...prev,
+                      piName: "",
+                    }));
+                  }}
+                  placeholder="Select PI Full Name"
+                  maxMenuHeight={120}
+                  theme={(theme) => ({
+                    ...theme,
+                    borderRadius: 8,
+                    colors: {
+                      ...theme.colors,
+                      primary: "#598392",
+                      primary25: "#eef4f1",
+                      primary50: "#aec3b0",
+                    },
+                  })}
+                  styles={{
+                    control: (base) => ({ ...base, minHeight: 42 }),
+                  }}
+                />
 
-                // clear error (important UX improvement)
-                setErrors((prev) => ({
-                  ...prev,
-                  piName: "",
-                }));
-              }}
-              placeholder="Select PI Full Name"
-              maxMenuHeight={120}
-            />
+                <FieldError message={errors.piName} />
+              </div>
 
-            {errors.piName && (
-              <p className="text-red-500 text-sm">{errors.piName}</p>
-            )}
-          </div>
+              {/* PI Employee ID */}
+              <div>
+                <Label htmlFor="rc-piEmpId">PI Employee ID</Label>
 
-          {/* PI Name */}
-          <div>
-            <label className="block text-sm font-medium text-gray-600 mb-1">
-              PI Employee ID
-            </label>
+                <input
+                  id="rc-piEmpId"
+                  type="text"
+                  name="piEmpId"
+                  value={formData.piEmpId}
+                  onChange={handleChange}
+                  className={readOnlyClass}
+                  disabled
+                />
+              </div>
+            </div>
+          </Section>
+
+          {/* Signing key */}
+          <Section
+            title="Signature"
+            description="Sign the project code with your key"
+          >
+            <Label htmlFor="rc-privateKeyFile">Upload Signing Key</Label>
 
             <input
-              type="text"
-              name="piEmpId"
-              value={formData.piEmpId}
-              onChange={handleChange}
-              className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-2 focus:ring-blue-500 bg-gray-100"
-              disabled
+              id="rc-privateKeyFile"
+              type="file"
+              name="privateKeyFile"
+              accept=".pem"
+              onChange={(e) => {
+                setFormData((prev) => ({
+                  ...prev,
+                  privateKeyFile: e.target.files[0],
+                }));
+
+                setErrors((prev) => ({
+                  ...prev,
+                  privateKeyFile: "",
+                }));
+              }}
+              className={fileInputClass(errors.privateKeyFile)}
             />
-          </div>
+            <FieldError message={errors.privateKeyFile} />
+          </Section>
 
           {/* Buttons */}
-          <div className="md:col-span-2 flex flex-col sm:flex-row sm:justify-end sm:items-end gap-4 mt-4">
-            <div className="flex-1">
-              <label className="block text-sm font-medium text-gray-600 mb-1">
-                Upload Signing Key
-              </label>
-
-              <input
-                type="file"
-                name="privateKeyFile"
-                accept=".pem"
-                onChange={(e) => {
-                  setFormData((prev) => ({
-                    ...prev,
-                    privateKeyFile: e.target.files[0],
-                  }));
-
-                  setErrors((prev) => ({
-                    ...prev,
-                    privateKeyFile: "",
-                  }));
-                }}
-                className="w-full border border-gray-300 rounded-lg px-4 py-2"
-              />
-              {errors.privateKeyFile && (
-                <p className="text-red-500 text-sm">{errors.privateKeyFile}</p>
-              )}
-            </div>
+          <SubmitBar message="The project code is signed and sent to the PI.">
             <button
               type="submit"
               disabled={loadingCode || !formData.projectCode}
-              className="bg-green-600 hover:bg-green-700 text-white px-6 py-2 rounded-lg shadow-md w-full sm:w-auto"
+              className={`${primaryBtn} w-full sm:w-auto sm:min-w-[180px]`}
             >
               Sign & Send to PI
             </button>
-          </div>
+          </SubmitBar>
         </form>
       )}
     </div>

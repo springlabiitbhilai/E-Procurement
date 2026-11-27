@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { protectPaths } from "../utils/immutable.js";
 
 // ======================================
 // OFFER LETTER REQUEST (PHASE 2)
@@ -91,8 +92,45 @@ const offerRequestSchema = new mongoose.Schema(
       timestamp: Date,
     },
 
-    // Set when R&D issues the offer letters (step 7): the advertisement's
-    // booking that was released and the actual amount deducted
+    // Set when R&D issues the offer letters (step 7): amount kept blocked
+    // until the candidates join (the advertisement's booking, or the offers
+    // total if that is higher). R&D releases the unused part afterwards.
+    fundHeld: {
+      type: Number,
+    },
+
+    // Set when R&D releases the fund after joining: the joined candidates'
+    // amount becomes utilised, the rest goes back to the PI's fund head
+    fundSettlement: {
+      heldAmount: Number,
+      joinedAmount: Number,
+      releasedAmount: Number,
+      releasedBy: String,
+      releasedAt: Date,
+    },
+
+    // R&D fund settlement after the offer letters (Fund Release tab).
+    // Every entry moves money out of fundHeld:
+    //   DEDUCT  amount used by one candidate: blocked -> utilised
+    //   RETURN  amount given back to the PI's head: blocked -> available
+    //   REFUND  candidate left early, unused part of their deduction goes
+    //           back to the PI's head: utilised -> available
+    // The signed payload of each entry is in `history` (stage FUND_SETTLEMENT).
+    fundLedger: [
+      {
+        _id: false,
+        type: { type: String, enum: ["DEDUCT", "RETURN", "REFUND"] },
+        amount: Number,
+        candidateIndex: Number, // DEDUCT and REFUND
+        remarks: String,
+        by: String,
+        userId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        at: Date,
+      },
+    ],
+
+    // OLDER REQUESTS ONLY (before fundHeld existed): the booking was released
+    // and the actual amount deducted as soon as the offer letters were issued
     phase1Released: {
       type: Number,
     },
@@ -101,8 +139,9 @@ const offerRequestSchema = new mongoose.Schema(
     },
 
     // After the offer letters: one entry per selected candidate (same order
-    // as signedPayload.selectedCandidates). R&D marks who joined; a
-    // candidate who does not join gets their amount back on the head.
+    // as signedPayload.selectedCandidates). R&D marks who joined; nothing
+    // moves until R&D releases the fund (fundSettlement). Older requests:
+    // a candidate who did not join got their amount back immediately.
     candidateStatus: [
       {
         _id: false,
@@ -166,6 +205,13 @@ const offerRequestSchema = new mongoose.Schema(
 
 offerRequestSchema.index({ recruitmentId: 1 });
 offerRequestSchema.index({ requestedBy: 1, createdAt: -1 });
+
+// Once submitted, the signed request can never be edited. (A draft becomes a
+// request through one atomic update in offerController, which is not blocked.)
+protectPaths(offerRequestSchema, ["signedPayload", "signaturePI", "requestedBy"], {
+  skipWhen: (doc) => doc.status === "Draft",
+  queries: false,
+});
 
 const OfferRequest = mongoose.model("OfferRequest", offerRequestSchema);
 export default OfferRequest;

@@ -1,4 +1,7 @@
 import mongoose from "mongoose";
+import { protectPaths } from "../utils/immutable.js";
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 // ======================================
 // MAIN RECRUITMENT SCHEMA
@@ -20,6 +23,8 @@ const recruitmentSchema = new mongoose.Schema(
 
     signaturePI: {
       type: String,
+      maxlength: 2048,
+      match: BASE64,
     },
 
     // Email of the PI who submitted the request
@@ -116,8 +121,8 @@ const recruitmentSchema = new mongoose.Schema(
           ref: "User",
         },
         by: String,
-        remarks: String,
-        signature: String,
+        remarks: { type: String, maxlength: 2000 },
+        signature: { type: String, maxlength: 2048 },
         payload: Object,
         at: {
           type: Date,
@@ -134,6 +139,17 @@ const recruitmentSchema = new mongoose.Schema(
     timestamps: true,
   },
 );
+
+recruitmentSchema.index({ requestedBy: 1, createdAt: -1 });
+recruitmentSchema.index({ stage: 1 });
+recruitmentSchema.index({
+  "signedPayload.projectCode": 1,
+  "signedPayload.fundHead": 1,
+  status: 1,
+});
+
+// What the PI signed can never be edited
+protectPaths(recruitmentSchema, ["signedPayload", "signaturePI", "requestedBy"]);
 
 const Recruitment = mongoose.model("Recruitment", recruitmentSchema);
 export default Recruitment;

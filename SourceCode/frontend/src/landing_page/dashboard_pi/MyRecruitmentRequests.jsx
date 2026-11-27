@@ -527,7 +527,7 @@ export default function MyRecruitmentRequests() {
                     <a
                       href={publishNote}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="mt-1 inline-block text-blue-700 underline break-all"
                     >
                       View on the website
@@ -548,7 +548,7 @@ export default function MyRecruitmentRequests() {
                   <a
                     href={request.recruitmentAdPath}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="text-blue-600 hover:underline"
                   >
                     Advertisement
@@ -565,7 +565,7 @@ export default function MyRecruitmentRequests() {
                       request.approvalLetterPath
                     }
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="text-blue-600 hover:underline"
                   >
                     {request.finalApprovalLetterPath
@@ -578,7 +578,7 @@ export default function MyRecruitmentRequests() {
                   <a
                     href={request.attachment}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="text-blue-600 hover:underline"
                   >
                     Application Form

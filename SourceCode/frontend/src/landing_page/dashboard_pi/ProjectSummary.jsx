@@ -12,6 +12,13 @@ import {
   sha256Hex,
 } from "../../utils/digitalSignature";
 import { getProjectData } from "../../utils/projectData";
+import { getHeadBalances, NON_DEBITABLE_HEADS } from "../../utils/fundTransfer";
+import HeadTransferModal from "../../components/HeadTransferModal";
+import {
+  ACTIVITY_TEXT,
+  fundActivityFromOffers,
+  moneyBackByHead,
+} from "../../utils/rndFundActivity";
 
 // Banner showing the result of a signature check
 const SigBanner = ({ state, label }) => {
@@ -79,21 +86,45 @@ export default function ProjectSummary() {
   const [rndCheck, setRndCheck] = useState(null); // null when no R&D decision yet
   const [rndSignedBy, setRndSignedBy] = useState("");
 
-  useEffect(() => {
-    const fetchProject = async () => {
-      try {
-        const res = await axiosInstance.get(`/api/projects/${id}`, {});
-        setProject(res.data);
-      } catch (err) {
-        alert("Unable to fetch project");
-        console.error(err);
-      } finally {
-        setLoading(false);
-      }
-    };
+  // PI: head whose "Transfer" button was clicked (opens the transfer popup)
+  const [transferFrom, setTransferFrom] = useState(null);
 
+  // Offer letter requests of this project: what R&D deducted / returned
+  const [projectOffers, setProjectOffers] = useState([]);
+
+  const fetchProject = async () => {
+    try {
+      const res = await axiosInstance.get(`/api/projects/${id}`, {});
+      setProject(res.data);
+    } catch (err) {
+      alert("Unable to fetch project");
+      console.error(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
     if (id) fetchProject();
   }, [id]);
+
+  // R&D fund activity (deducted / returned / refunded) for this project
+  const fetchProjectOffers = async () => {
+    try {
+      const res =
+        role === "PI"
+          ? await axiosInstance.get("/api/offers/my")
+          : await axiosInstance.get("/api/offers");
+      setProjectOffers(res.data.requests || res.data.offers || []);
+    } catch (err) {
+      // the head balances are still right; only the activity list is missing
+      console.error(err);
+    }
+  };
+
+  useEffect(() => {
+    if (["PI", "RND"].includes(role)) fetchProjectOffers();
+  }, [id, role]);
 
   // Run signature verification once the project is loaded
   useEffect(() => {
@@ -129,11 +160,29 @@ export default function ProjectSummary() {
     runChecks();
   }, [project?._id, project?.rndDecision?.signatureRND, id]);
 
-  if (loading) return <p className="p-10 text-gray-700">Loading...</p>;
-  if (!project) return <p className="p-10 text-gray-700">No project found</p>;
+  if (loading || !project)
+    return (
+      <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6 md:p-10">
+        <BackButton />
+        <p className="text-gray-700">
+          {loading ? "Loading..." : "No project found"}
+        </p>
+      </div>
+    );
 
   const projectData = getProjectData(project);
   const rndPayload = getRndPayload(project);
+
+  // PI can transfer only on an approved project whose R&D approval verifies
+  const canTransfer =
+    role === "PI" &&
+    project.piSubmission?.status === "APPROVED" &&
+    rndCheck === "valid";
+  const transferHistory = [...(project.fundTransfers || [])].reverse();
+
+  // What R&D did with this project's offer letter funds
+  const fundActivity = fundActivityFromOffers(projectOffers, rndPayload?.projectCode);
+  const backByHead = moneyBackByHead(fundActivity);
 
   // Open File with Tamper Detection
   const openFile = async () => {
@@ -148,7 +197,7 @@ export default function ProjectSummary() {
 
       const fileURL = window.URL.createObjectURL(blob);
 
-      window.open(fileURL, "_blank");
+      window.open(fileURL, "_blank", "noopener,noreferrer");
     } catch (err) {
       if (err.response?.status === 400) {
         alert("⚠ FILE INTEGRITY COMPROMISED!");
@@ -216,7 +265,6 @@ export default function ProjectSummary() {
       navigate("/rnd-dashboard");
     } catch (err) {
       console.error(err);
-      console.log(err.response?.data);
       if (err.response?.status === 409) {
         // Code is outdated (someone else took it), generate again
         setGenerated(null);
@@ -324,12 +372,18 @@ export default function ProjectSummary() {
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
           {Object.entries(projectData.divisionHeads || {}).map(
             ([key, value]) => {
-              // Total = sanctioned amount the PI signed (never changed).
-              // Blocked is kept separately in project.blockedFunds, so the
-              // signed data and its verification are not affected.
-              const total = Number(value) || 0;
+              // Total = amount the PI signed (never changed) + head-wise
+              // transfers. Blocked, utilised and transfers are kept
+              // separately on the project, so the signed data and its
+              // verification are not affected.
+              const balance = getHeadBalances(project)[key];
+              const total = balance ? balance.sanctioned : Number(value) || 0;
+              const transferred = balance?.transferred || 0;
               const blocked = Number(project?.blockedFunds?.[key]) || 0;
-              const left = total - blocked;
+              const utilised = Number(project?.utilisedFunds?.[key]) || 0;
+              const left = balance ? balance.available : total - blocked - utilised;
+              // already part of "Available": shown so the PI sees where it came from
+              const back = backByHead[key] || 0;
 
               return (
                 <div
@@ -345,12 +399,39 @@ export default function ProjectSummary() {
                         ₹{total.toLocaleString()}
                       </span>
                     </p>
+                    {transferred !== 0 && (
+                      <p className="flex justify-between gap-2">
+                        <span className="text-gray-500">
+                          {transferred > 0 ? "Transferred in" : "Transferred out"}
+                        </span>
+                        <span
+                          className={`font-semibold ${transferred > 0 ? "text-blue-700" : "text-purple-700"}`}
+                        >
+                          {transferred > 0 ? "+" : "−"}₹
+                          {Math.abs(transferred).toLocaleString()}
+                        </span>
+                      </p>
+                    )}
                     <p className="flex justify-between gap-2">
                       <span className="text-gray-500">Blocked</span>
                       <span className="font-semibold text-orange-600">
                         ₹{blocked.toLocaleString()}
                       </span>
                     </p>
+                    <p className="flex justify-between gap-2">
+                      <span className="text-gray-500">Utilised</span>
+                      <span className="font-semibold text-purple-700">
+                        ₹{utilised.toLocaleString()}
+                      </span>
+                    </p>
+                    {back > 0 && (
+                      <p className="flex justify-between gap-2">
+                        <span className="text-gray-500">Returned by R&D</span>
+                        <span className="font-semibold text-green-700">
+                          +₹{back.toLocaleString()}
+                        </span>
+                      </p>
+                    )}
                     <p className="flex justify-between gap-2 border-t pt-1">
                       <span className="text-gray-500">Available Amount</span>
                       <span
@@ -362,12 +443,92 @@ export default function ProjectSummary() {
                       </span>
                     </p>
                   </div>
+
+                  {canTransfer &&
+                    (NON_DEBITABLE_HEADS.includes(key) ? (
+                      <p className="mt-3 text-xs text-gray-500">
+                        Can receive transfers, cannot give.
+                      </p>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={left <= 0}
+                        onClick={() => setTransferFrom(key)}
+                        className="mt-3 w-full rounded-lg bg-[#124559] px-3 py-2 text-sm font-semibold text-white hover:bg-[#01161e] disabled:cursor-not-allowed disabled:opacity-50"
+                        title={left <= 0 ? "No free balance to transfer" : ""}
+                      >
+                        ⇄ Transfer
+                      </button>
+                    ))}
                 </div>
               );
             },
           )}
         </div>
+
+        <p className="mt-4 text-xs text-gray-500">
+          Available = Total Sanctioned − Blocked − Utilised. Money R&D returns is
+          taken off Blocked or Utilised, so it shows up in Available straight away.
+        </p>
+
+        {/* What R&D did with the offer letter funds of this project */}
+        {fundActivity.length > 0 && (
+          <div className="mt-6">
+            <p className="font-semibold text-gray-700 mb-2">R&D Fund Activity</p>
+            <ul className="space-y-1 text-sm">
+              {fundActivity.map((e) => {
+                const t = ACTIVITY_TEXT[e.type];
+                return (
+                  <li
+                    key={e.key}
+                    className="rounded-lg bg-gray-50 px-3 py-2 text-gray-700 flex flex-wrap justify-between gap-2"
+                  >
+                    <span>
+                      <span className={`font-semibold ${t?.color}`}>{t?.label}</span>
+                      {" · "}
+                      {e.fundHead}
+                      {e.candidateName && ` · ${e.candidateName}`}
+                      {e.remarks && <span className="text-gray-500"> — {e.remarks}</span>}
+                    </span>
+                    <span className="whitespace-nowrap">
+                      <span className={`font-semibold ${t?.color}`}>
+                        {t?.sign}₹{e.amount.toLocaleString()}
+                      </span>{" "}
+                      <span className="text-gray-500">
+                        {new Date(e.at).toLocaleDateString()}
+                      </span>
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+
+        {role === "PI" && transferHistory.length > 0 && (
+          <div className="mt-6">
+            <p className="font-semibold text-gray-700 mb-2">Previous Transfers</p>
+            <ul className="space-y-1 text-sm">
+              {transferHistory.map((t, i) => (
+                <li key={i} className="rounded-lg bg-gray-50 px-3 py-2 text-gray-700">
+                  ₹{Number(t.amount || 0).toLocaleString()} from <b>{t.fromHead}</b> to{" "}
+                  <b>{t.toHead}</b>
+                  {t.at && ` on ${new Date(t.at).toLocaleDateString()}`}
+                  {t.reason && <span className="text-gray-500"> — {t.reason}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
+
+      <HeadTransferModal
+        open={Boolean(transferFrom)}
+        project={project}
+        fromHead={transferFrom}
+        onClose={() => setTransferFrom(null)}
+        onDone={fetchProject}
+      />
 
       {/* Attachment */}
       <div className="mt-6">

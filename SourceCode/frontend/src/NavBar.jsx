@@ -1,6 +1,7 @@
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useState } from "react";
 import { Icon } from "./components/Icons";
+import { axiosInstance } from "./config/api";
 import logo from "../assets/spring_lab.png";
 import "./navbar.css";
 
@@ -9,6 +10,7 @@ const DASHBOARD_LINKS = {
   RND: { to: "/rnd-dashboard", label: "R&D Dashboard" },
   DORD: { to: "/DORD-dashboard", label: "DORD Dashboard" },
   DRRD: { to: "/DRRD-dashboard", label: "DRRD Dashboard" },
+  MEDIA_CELL: { to: "/media-cell-dashboard", label: "Media Cell Dashboard" },
 };
 
 function NavBar() {
@@ -25,7 +27,14 @@ function NavBar() {
 
   const dashboard = DASHBOARD_LINKS[role];
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    // End the session on the server too, so the token stops working at once.
+    // If that fails (offline, already expired) the user is still signed out here.
+    try {
+      await axiosInstance.post("/api/logout");
+    } catch {
+      /* nothing to do */
+    }
     localStorage.clear();
     navigate("/", { replace: true });
   };

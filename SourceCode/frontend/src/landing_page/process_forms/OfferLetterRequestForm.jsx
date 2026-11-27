@@ -3,6 +3,21 @@ import { useNavigate, useParams } from "react-router-dom";
 import { axiosInstance } from "../../config/api";
 import BackButton from "../../components/BackButton";
 import {
+  inputClass,
+  readOnlyClass,
+  pickerClass,
+  primaryBtn,
+  outlineBtn,
+  fileInputClass,
+  openPicker,
+  Section,
+  Label,
+  FieldError,
+  FormPage,
+  FormHeader,
+  SubmitBar,
+} from "../../components/form";
+import {
   readPem,
   importPrivateKey,
   signData,
@@ -76,7 +91,8 @@ const toNames = (text) =>
     .map((line) => line.trim())
     .filter(Boolean);
 
-const formatAmount = (value) => `₹${Number(value || 0).toLocaleString("en-IN")}`;
+const formatAmount = (value) =>
+  `₹${Number(value || 0).toLocaleString("en-IN")}`;
 
 const formatDateTime = (value) =>
   value
@@ -90,39 +106,43 @@ const formatDateTime = (value) =>
 
 const isEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 const isPhone = (value) => /^\+?[0-9\s-]{7,15}$/.test(value.trim());
+// Letters, spaces, dots, apostrophes and hyphens (e.g. "Dr. A. K. D'Souza")
+const isName = (value) => /^[A-Za-z][A-Za-z .'-]*$/.test(value.trim());
+
+// Case/space-insensitive key for comparing names
+const nameKey = (value) => value.trim().replace(/\s+/g, " ").toLowerCase();
+
+// First value that appears more than once (compared by nameKey), or null
+const findDuplicate = (values) => {
+  const seen = new Set();
+  for (const v of values) {
+    const k = nameKey(v);
+    if (!k) continue;
+    if (seen.has(k)) return v.trim();
+    seen.add(k);
+  }
+  return null;
+};
+
+// Today as YYYY-MM-DD in local time (same format as <input type="date">)
+const todayISO = () => new Date().toLocaleDateString("en-CA");
+
+const MIN_VENUE_LENGTH = 3;
 
 // Same object, whatever the key order
 const sameData = (a, b) =>
   JSON.stringify(canonicalPayload(a)) === JSON.stringify(canonicalPayload(b));
 
-const baseInput =
-  "w-full border rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-blue-500";
-
-// Red border when the field has an error
-const inputClass = (error) =>
-  `${baseInput} ${error ? "border-red-500" : "border-gray-300"}`;
-const readOnlyClass = `${baseInput} border-gray-300 bg-gray-100 cursor-not-allowed`;
-
-const Label = ({ htmlFor, children }) => (
-  <label
-    htmlFor={htmlFor}
-    className="block text-sm font-medium mb-1 text-gray-700"
-  >
-    {children}
-  </label>
-);
-
-// Error message right under the field it belongs to. `field-error` is used
-// to scroll to the first problem.
-const FieldError = ({ message }) =>
-  message ? (
-    <p role="alert" className="field-error text-red-600 text-sm mt-1">
-      {message}
-    </p>
-  ) : null;
-
 // "From" and "To" time inputs side by side, each with its own label
-const TimeRange = ({ idPrefix, from, to, fromName, toName, error, onChange }) => (
+const TimeRange = ({
+  idPrefix,
+  from,
+  to,
+  fromName,
+  toName,
+  error,
+  onChange,
+}) => (
   <div className="grid grid-cols-2 gap-2">
     {[
       ["From", fromName, from],
@@ -141,24 +161,21 @@ const TimeRange = ({ idPrefix, from, to, fromName, toName, error, onChange }) =>
           name={name}
           value={value}
           onChange={onChange}
-          className={inputClass(error)}
+          onClick={openPicker}
+          className={pickerClass(error)}
         />
       </div>
     ))}
   </div>
 );
 
-const Section = ({ title, children }) => (
-  <div>
-    <h2 className="text-xl font-semibold mb-4 border-b pb-2">{title}</h2>
-    {children}
-  </div>
-);
-
 // Result of checking the signing key against the account's public key
 const KEY_STATUS = {
   checking: { text: "Checking signing key...", color: "text-gray-500" },
-  valid: { text: "✓ Signing key matches your account", color: "text-green-700" },
+  valid: {
+    text: "✓ Signing key matches your account",
+    color: "text-green-700",
+  },
   unchecked: {
     text: "Could not check the key now; it will be verified on submit",
     color: "text-amber-700",
@@ -202,7 +219,11 @@ export default function OfferLetterRequestForm() {
     axiosInstance
       .get(`/api/offers/source/${recruitmentId}`)
       .then((res) => {
-        const { advertisement: ad, existingRequest: existing, draft } = res.data;
+        const {
+          advertisement: ad,
+          existingRequest: existing,
+          draft,
+        } = res.data;
 
         setAdvertisement(ad);
         setExistingRequest(existing);
@@ -292,7 +313,9 @@ export default function OfferLetterRequestForm() {
     piName: advertisement.piName,
     piDepartment: advertisement.piDepartment,
     fundHead: advertisement.fundHead,
-    committeeMembers: form.committeeMembers.map((m) => m.trim()).filter(Boolean),
+    committeeMembers: form.committeeMembers
+      .map((m) => m.trim())
+      .filter(Boolean),
     meetingDate: form.meetingDate,
     meetingTimeFrom: form.meetingTimeFrom,
     meetingTimeTo: form.meetingTimeTo,
@@ -319,47 +342,123 @@ export default function OfferLetterRequestForm() {
   // Details changed since the MoM was printed: the signed paper would no
   // longer match (the server refuses it too)
   const momChanged =
-    Boolean(advertisement && momSnapshot) && !sameData(buildPayload(), momSnapshot);
+    Boolean(advertisement && momSnapshot) &&
+    !sameData(buildPayload(), momSnapshot);
 
   // ---------- Validation: { fieldKey: message } (same rules as the server) ----------
   const formErrors = useMemo(() => {
     const e = {};
+    const today = todayISO();
 
+    // ----- Committee -----
+    const seenMembers = new Set();
     form.committeeMembers.forEach((m, i) => {
-      if (i > 0 && !m.trim()) e[`committee.${i}`] = "Enter a name or remove the row";
+      const k = nameKey(m);
+      if (i > 0 && !k) e[`committee.${i}`] = "Enter a name or remove the row";
+      else if (i > 0 && !isName(m))
+        e[`committee.${i}`] = "Name can contain letters, spaces and . ' - only";
+      else if (k && seenMembers.has(k))
+        e[`committee.${i}`] = "This member is already in the committee";
+      if (k) seenMembers.add(k);
     });
+    if (form.committeeMembers.filter((m) => m.trim()).length < 2) {
+      e.committee = "Add at least one committee member besides the Chair";
+    }
 
+    // ----- Meeting -----
     if (!form.meetingDate) e.meetingDate = "Enter the meeting date";
+    else if (form.meetingDate > today)
+      e.meetingDate = "Meeting date cannot be in the future";
     if (!form.meetingTimeFrom || !form.meetingTimeTo) {
       e.meetingTime = "Enter the meeting start and end time";
     } else if (form.meetingTimeTo <= form.meetingTimeFrom) {
       e.meetingTime = "End time must be after the start time";
     }
     if (!form.meetingVenue.trim()) e.meetingVenue = "Enter the meeting venue";
+    else if (form.meetingVenue.trim().length < MIN_VENUE_LENGTH)
+      e.meetingVenue = "Venue is too short";
 
+    // ----- Interview (held on or before the committee meeting) -----
     if (!form.interviewDate) e.interviewDate = "Enter the interview date";
+    else if (form.interviewDate > today)
+      e.interviewDate = "Interview date cannot be in the future";
+    else if (form.meetingDate && form.interviewDate > form.meetingDate) {
+      e.interviewDate = "Interview must be on or before the meeting date";
+    }
     if (!form.interviewTimeFrom || !form.interviewTimeTo) {
       e.interviewTime = "Enter the interview start and end time";
     } else if (form.interviewTimeTo <= form.interviewTimeFrom) {
       e.interviewTime = "End time must be after the start time";
     }
-    if (!form.interviewVenue.trim()) e.interviewVenue = "Enter the interview venue";
+    if (!form.interviewVenue.trim())
+      e.interviewVenue = "Enter the interview venue";
+    else if (form.interviewVenue.trim().length < MIN_VENUE_LENGTH)
+      e.interviewVenue = "Venue is too short";
 
+    // ----- Applied / appeared lists -----
+    const appliedKeys = new Set(applied.map(nameKey));
+    const appearedKeys = new Set(appeared.map(nameKey));
+
+    const dupApplied = findDuplicate(applied);
     if (!applied.length) e.applied = "Add the candidates who applied";
+    else if (dupApplied) e.applied = `"${dupApplied}" is listed more than once`;
+
+    const dupAppeared = findDuplicate(appeared);
+    const notApplied = appeared.find((n) => !appliedKeys.has(nameKey(n)));
     if (!appeared.length) {
       e.appeared = "Add the candidates who appeared";
     } else if (appeared.length > applied.length) {
       e.appeared = "More candidates appeared than applied";
+    } else if (dupAppeared) {
+      e.appeared = `"${dupAppeared}" is listed more than once`;
+    } else if (notApplied) {
+      e.appeared = `"${notApplied}" is not in the applied list`;
     }
 
+    // ----- Selected candidates -----
+    const seenSelected = new Set();
+    const seenEmails = new Set();
     selected.forEach((c, i) => {
       const key = (field) => `cand.${i}.${field}`;
-      if (!c.name.trim()) e[key("name")] = "Enter the name";
+      const k = nameKey(c.name);
+      const salary = Number(c.salary);
+      const advertised = advertisement?.positions?.find(
+        (p) => p.positionName === c.position,
+      );
+
+      if (!k) e[key("name")] = "Enter the name";
+      else if (!isName(c.name))
+        e[key("name")] = "Name can contain letters, spaces and . ' - only";
+      else if (seenSelected.has(k))
+        e[key("name")] = "This candidate is already selected";
+      else if (appeared.length && !appearedKeys.has(k)) {
+        e[key("name")] = "Candidate is not in the appeared list";
+      }
+      if (k) seenSelected.add(k);
+
       if (!c.position) e[key("position")] = "Choose the position";
-      if (!(Number(c.salary) > 0)) e[key("salary")] = "Enter the salary";
+
+      if (!(salary > 0)) e[key("salary")] = "Enter the salary";
+      else if (!Number.isInteger(salary))
+        e[key("salary")] = "Salary must be a whole number";
+
       if (!(durationInMonths(c) > 0)) e[key("duration")] = "Enter the duration";
+      else if (
+        advertised &&
+        durationInMonths(c) > durationInMonths(advertised)
+      ) {
+        e[key("duration")] =
+          `Cannot exceed the advertised ${advertised.durationValue} ${advertised.durationUnit}`;
+      }
+
+      const email = c.email.trim().toLowerCase();
       if (!isEmail(c.email)) e[key("email")] = "Enter a valid email";
-      if (!isPhone(c.contact)) e[key("contact")] = "Enter a valid contact number";
+      else if (seenEmails.has(email))
+        e[key("email")] = "Email already used for another candidate";
+      if (email) seenEmails.add(email);
+
+      if (!isPhone(c.contact))
+        e[key("contact")] = "Enter a valid contact number";
     });
 
     if (appeared.length && selected.length > appeared.length) {
@@ -376,7 +475,16 @@ export default function OfferLetterRequestForm() {
     }
 
     return e;
-  }, [form, applied, appeared, selected, postUsage, totalAmount, approvedAmount]);
+  }, [
+    form,
+    applied,
+    appeared,
+    selected,
+    postUsage,
+    totalAmount,
+    approvedAmount,
+    advertisement,
+  ]);
 
   // Extra checks only needed for submitting
   const submitErrors = useMemo(() => {
@@ -389,13 +497,25 @@ export default function OfferLetterRequestForm() {
         "Details changed after the MoM was downloaded. Download it again and get it signed.";
     }
 
-    if (!momFile) e.mom = momProblem || "Upload the MoM signed by the selection committee (PDF)";
+    if (!momFile)
+      e.mom =
+        momProblem || "Upload the MoM signed by the selection committee (PDF)";
     if (!privateKeyFile) e.key = "Upload your signing key (.pem)";
-    else if (keyStatus === "invalid") e.key = "This signing key does not belong to your account";
-    else if (keyStatus === "unreadable") e.key = "This file is not a valid signing key";
+    else if (keyStatus === "invalid")
+      e.key = "This signing key does not belong to your account";
+    else if (keyStatus === "unreadable")
+      e.key = "This file is not a valid signing key";
 
     return e;
-  }, [formErrors, momSnapshot, momChanged, momFile, momProblem, privateKeyFile, keyStatus]);
+  }, [
+    formErrors,
+    momSnapshot,
+    momChanged,
+    momFile,
+    momProblem,
+    privateKeyFile,
+    keyStatus,
+  ]);
 
   // Problems that are worth showing before any attempt
   const liveErrors = {
@@ -489,9 +609,13 @@ export default function OfferLetterRequestForm() {
         publicKeyPem.current = res.data.publicKey;
       }
 
-      const matches = await keyMatchesPublicKey(privateKey, publicKeyPem.current);
+      const matches = await keyMatchesPublicKey(
+        privateKey,
+        publicKeyPem.current,
+      );
 
-      if (run === keyCheckRun.current) setKeyStatus(matches ? "valid" : "invalid");
+      if (run === keyCheckRun.current)
+        setKeyStatus(matches ? "valid" : "invalid");
     } catch (err) {
       console.error(err);
       if (run === keyCheckRun.current) setKeyStatus("unchecked");
@@ -509,9 +633,13 @@ export default function OfferLetterRequestForm() {
       setBusy(doc);
 
       const payload = buildPayload();
-      const res = await axiosInstance.post(`/api/offers/preview/${doc}`, payload, {
-        responseType: "blob",
-      });
+      const res = await axiosInstance.post(
+        `/api/offers/preview/${doc}`,
+        payload,
+        {
+          responseType: "blob",
+        },
+      );
 
       // The server recorded this MoM in the draft
       if (doc === "mom") {
@@ -522,7 +650,7 @@ export default function OfferLetterRequestForm() {
       const url = URL.createObjectURL(
         new Blob([res.data], { type: "application/pdf" }),
       );
-      window.open(url, "_blank");
+      window.open(url, "_blank", "noopener,noreferrer");
     } catch (err) {
       console.error(err);
       // Error responses come back as a Blob because of responseType
@@ -580,22 +708,28 @@ export default function OfferLetterRequestForm() {
   };
 
   // ---------- Render ----------
-  if (loading) return <p className="p-10 text-gray-700">Loading...</p>;
+  if (loading)
+    return (
+      <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6 md:p-8">
+        <BackButton />
+        <p className="text-gray-700">Loading...</p>
+      </div>
+    );
 
   if (loadError) {
     return (
-      <div className="min-h-screen bg-[#d6e3da] p-6">
+      <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6 md:p-8">
         <BackButton />
-        <p className="bg-red-100 text-red-700 p-4 rounded-lg mt-4">{loadError}</p>
+        <p className="bg-red-100 text-red-700 p-4 rounded-lg">{loadError}</p>
       </div>
     );
   }
 
   if (existingRequest) {
     return (
-      <div className="min-h-screen bg-[#d6e3da] p-6">
+      <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6 md:p-8">
         <BackButton />
-        <div className="bg-white rounded-2xl shadow p-6 mt-4 max-w-xl">
+        <div className="bg-white rounded-2xl shadow p-6 max-w-xl">
           <p className="text-gray-800">
             An offer letter request has already been submitted for this
             advertisement.
@@ -615,596 +749,664 @@ export default function OfferLetterRequestForm() {
   const keyInfo = KEY_STATUS[keyStatus];
 
   return (
-    <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6 md:p-8">
-      <div className="max-w-6xl mx-auto bg-white shadow-xl rounded-2xl p-4 sm:p-6 md:p-8">
-        <BackButton />
-
-        <h1 className="text-xl sm:text-2xl md:text-3xl font-bold mb-2 text-center">
-          Offer Letter Request
-        </h1>
-        <p className="text-center text-gray-500">
-          Fill the selection details, download the MoM for the committee's
-          signatures, then upload the signed MoM and submit.
-        </p>
-
-        {/* Draft status: the PI can leave and come back later */}
-        <p className="text-center text-sm mt-2 mb-8">
-          {draftState === "saving" && (
-            <span className="text-gray-500">Saving draft...</span>
-          )}
-          {draftState === "saved" && (
-            <span className="text-green-700">
-              ✓ Draft saved {formatDateTime(draftSavedAt)} — you can close this
-              page and continue later
+    <FormPage>
+      <BackButton />
+      <FormHeader
+        title="Minutes of the Meeting Form"
+        description="Fill the selection details, download the MoM for the committee's signatures, then upload the signed MoM and submit."
+        steps={[
+          ["Fill the details", "Saved automatically"],
+          ["Print the MoM", "Get committee signatures"],
+          ["Upload & sign", "Submit to DRRD"],
+        ]}
+        status={
+          /* Draft status: the PI can leave and come back later */
+          draftState && (
+            <span
+              className={`shrink-0 inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium border ${
+                draftState === "error"
+                  ? "bg-red-50 border-red-200 text-red-700"
+                  : "bg-[#eef4f1] border-[#aec3b0] text-[#124559]"
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  draftState === "saving"
+                    ? "bg-amber-400 animate-pulse"
+                    : draftState === "saved"
+                      ? "bg-green-600"
+                      : "bg-red-500"
+                }`}
+              />
+              {draftState === "saving" && "Saving draft..."}
+              {draftState === "saved" &&
+                `Draft saved ${formatDateTime(draftSavedAt)}`}
+              {draftState === "error" && "Could not save the draft"}
             </span>
-          )}
-          {draftState === "error" && (
-            <span className="text-red-600">
-              Could not save the draft. Check your connection.
-            </span>
-          )}
-        </p>
+          )
+        }
+      />
 
-        <form onSubmit={handleSubmit} noValidate className="space-y-10">
-          {/* PROJECT (from the published advertisement) */}
-          <Section title="Project (from the advertisement)">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {[
-                ["Project Code", ad.projectCode],
-                ["Project Topic", ad.projectTitle],
-                ["Funding Agency", ad.fundingAgency],
-                ["PI", ad.piName],
-                ["Fund Head", ad.fundHead],
-                ["Amount approved in phase 1", formatAmount(approvedAmount)],
-                [
-                  "Advertised Posts",
-                  ad.positions
-                    .map((p) => `${p.positionName} × ${p.numberOfPosts}`)
-                    .join(", "),
-                ],
-              ].map(([label, value]) => (
-                <div key={label}>
-                  <Label htmlFor={`of-${label}`}>{label}</Label>
-                  <input
-                    id={`of-${label}`}
-                    value={value || ""}
-                    readOnly
-                    className={readOnlyClass}
-                  />
-                </div>
-              ))}
-            </div>
-          </Section>
-
-          {/* COMMITTEE: from the advertisement; the PI is the Chair */}
-          <Section title="Selection Committee">
-            {form.committeeMembers.map((member, index) => (
-              <div key={index} className="mb-3">
-                <div className="flex gap-2 items-center">
-                  <input
-                    type="text"
-                    value={member}
-                    readOnly={index === 0}
-                    placeholder="Member name"
-                    aria-label={
-                      index === 0 ? "Chair (PI)" : `Committee member ${index + 1}`
-                    }
-                    onChange={(e) => updateCommittee(index, e.target.value)}
-                    className={
-                      index === 0
-                        ? readOnlyClass
-                        : inputClass(errors[`committee.${index}`])
-                    }
-                  />
-                  {index === 0 && (
-                    <span className="px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold whitespace-nowrap">
-                      Chair (PI)
-                    </span>
-                  )}
-                  {index > 0 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setField(
-                          "committeeMembers",
-                          form.committeeMembers.filter((_, i) => i !== index),
-                        )
-                      }
-                      className="px-3 py-2 text-red-600 border border-red-200 rounded-lg hover:bg-red-50"
-                      aria-label={`Remove committee member ${index + 1}`}
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
-                <FieldError message={errors[`committee.${index}`]} />
+      <form onSubmit={handleSubmit} noValidate className="space-y-6">
+        {/* PROJECT (from the published advertisement) */}
+        <Section
+          title="Project Details"
+          description="From the published advertisement"
+        >
+          <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-4">
+            {[
+              ["Project Code", ad.projectCode],
+              ["Project Topic", ad.projectTitle, "sm:col-span-2"],
+              ["Funding Agency", ad.fundingAgency],
+              ["PI", ad.piName],
+              ["Approved in phase 1", formatAmount(approvedAmount)],
+            ].map(([label, value, span]) => (
+              <div key={label} className={span || ""}>
+                <dt className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                  {label}
+                </dt>
+                <dd className="mt-1 text-sm font-medium text-gray-800 break-words">
+                  {value || "—"}
+                </dd>
               </div>
             ))}
-            <button
-              type="button"
-              onClick={() =>
-                setField("committeeMembers", [...form.committeeMembers, ""])
-              }
-              className="text-blue-600 text-sm"
-            >
-              + Add Member
-            </button>
-          </Section>
-
-          {/* MEETING + INTERVIEW */}
-          <Section title="Meeting & Interview">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <Label htmlFor="of-meetingDate">Meeting Date</Label>
-                <input
-                  id="of-meetingDate"
-                  type="date"
-                  name="meetingDate"
-                  value={form.meetingDate}
-                  onChange={handleChange}
-                  className={inputClass(errors.meetingDate)}
-                />
-                <FieldError message={errors.meetingDate} />
-              </div>
-
-              <div>
-                <p className="block text-sm font-medium mb-1 text-gray-700">
-                  Meeting Time
-                </p>
-                <TimeRange
-                  idPrefix="of-meetingTime"
-                  from={form.meetingTimeFrom}
-                  to={form.meetingTimeTo}
-                  fromName="meetingTimeFrom"
-                  toName="meetingTimeTo"
-                  error={errors.meetingTime}
-                  onChange={handleChange}
-                />
-                <FieldError message={errors.meetingTime} />
-              </div>
-
-              <div className="md:col-span-2">
-                <Label htmlFor="of-meetingVenue">Meeting Venue</Label>
-                <input
-                  id="of-meetingVenue"
-                  type="text"
-                  name="meetingVenue"
-                  placeholder="e.g. 112, ED1, IIT Bhilai"
-                  value={form.meetingVenue}
-                  onChange={handleChange}
-                  className={inputClass(errors.meetingVenue)}
-                />
-                <FieldError message={errors.meetingVenue} />
-              </div>
-
-              <div>
-                <Label htmlFor="of-interviewDate">Date of Interview</Label>
-                <input
-                  id="of-interviewDate"
-                  type="date"
-                  name="interviewDate"
-                  value={form.interviewDate}
-                  onChange={handleChange}
-                  className={inputClass(errors.interviewDate)}
-                />
-                <FieldError message={errors.interviewDate} />
-              </div>
-
-              <div>
-                <Label htmlFor="of-interviewType">Interview Type</Label>
-                <select
-                  id="of-interviewType"
-                  name="interviewType"
-                  value={form.interviewType}
-                  onChange={handleChange}
-                  className={inputClass(false)}
-                >
-                  {INTERVIEW_TYPES.map((type) => (
-                    <option key={type} value={type}>
-                      {type}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <Label htmlFor="of-interviewVenue">Interview Venue</Label>
-                <input
-                  id="of-interviewVenue"
-                  type="text"
-                  name="interviewVenue"
-                  placeholder="e.g. 112, ED1, IIT Bhilai"
-                  value={form.interviewVenue}
-                  onChange={handleChange}
-                  className={inputClass(errors.interviewVenue)}
-                />
-                <FieldError message={errors.interviewVenue} />
-              </div>
-
-              <div>
-                <p className="block text-sm font-medium mb-1 text-gray-700">
-                  Interview Time
-                </p>
-                <TimeRange
-                  idPrefix="of-interviewTime"
-                  from={form.interviewTimeFrom}
-                  to={form.interviewTimeTo}
-                  fromName="interviewTimeFrom"
-                  toName="interviewTimeTo"
-                  error={errors.interviewTime}
-                  onChange={handleChange}
-                />
-                <FieldError message={errors.interviewTime} />
-              </div>
-            </div>
-          </Section>
-
-          {/* APPLIED + APPEARED */}
-          <Section title="Candidates">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <Label htmlFor="of-applied">
-                  Applied candidates — one name per line ({applied.length})
-                </Label>
-                <textarea
-                  id="of-applied"
-                  rows={10}
-                  value={form.appliedText}
-                  onChange={(e) => setField("appliedText", e.target.value)}
-                  className={inputClass(errors.applied)}
-                />
-                <FieldError message={errors.applied} />
-              </div>
-
-              <div>
-                <Label htmlFor="of-appeared">
-                  Appeared for interview — one name per line ({appeared.length})
-                </Label>
-                <textarea
-                  id="of-appeared"
-                  rows={10}
-                  value={form.appearedText}
-                  onChange={(e) => setField("appearedText", e.target.value)}
-                  className={inputClass(errors.appeared)}
-                />
-                <FieldError message={errors.appeared} />
-              </div>
-            </div>
-          </Section>
-
-          {/* SELECTED */}
-          <Section title="Selected Candidates (recommended by the committee)">
-            <div className="flex flex-wrap gap-3 text-sm">
-              {postUsage.map((p) => (
-                <span
-                  key={p.positionName}
-                  className={`px-3 py-1 rounded-full border ${
-                    p.selected > p.numberOfPosts
-                      ? "bg-red-50 border-red-300 text-red-700"
-                      : "bg-gray-50"
-                  }`}
-                >
-                  {p.positionName}: {p.selected} / {p.numberOfPosts} posts
-                </span>
-              ))}
-            </div>
-            <FieldError message={errors.posts} />
-
-            <div className="mt-4">
-              {selected.map((c, index) => {
-                const err = (field) => errors[`cand.${index}.${field}`];
-                const amount = Math.round(
-                  (Number(c.salary) || 0) * durationInMonths(c),
-                );
-
-                return (
-                  <div
-                    key={index}
-                    className="border rounded-xl p-4 mb-4 bg-gray-50"
+            <div className="sm:col-span-2 lg:col-span-3">
+              <dt className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                Advertised Posts
+              </dt>
+              <dd className="mt-1.5 flex flex-wrap gap-2">
+                {ad.positions.map((p) => (
+                  <span
+                    key={p.positionName}
+                    className="rounded-full bg-[#eef4f1] border border-[#aec3b0] px-3 py-1 text-xs font-medium text-[#124559]"
                   >
-                    <div className="flex justify-between items-center mb-3">
-                      <h3 className="font-semibold text-gray-700">
-                        Candidate {index + 1}
-                      </h3>
-                      {selected.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setField(
-                              "selectedCandidates",
-                              selected.filter((_, i) => i !== index),
-                            )
-                          }
-                          className="text-red-600 text-sm hover:underline"
-                        >
-                          Remove
-                        </button>
+                    {p.positionName} × {p.numberOfPosts}
+                  </span>
+                ))}
+              </dd>
+            </div>
+          </dl>
+        </Section>
+
+        {/* COMMITTEE: from the advertisement; the PI is the Chair */}
+        <Section
+          title="Selection Committee"
+          description="The PI chairs the committee"
+        >
+          {form.committeeMembers.map((member, index) => (
+            <div key={index} className="mb-3">
+              <div className="flex gap-2 items-center">
+                <input
+                  type="text"
+                  value={member}
+                  readOnly={index === 0}
+                  placeholder="Member name"
+                  aria-label={
+                    index === 0 ? "Chair (PI)" : `Committee member ${index + 1}`
+                  }
+                  onChange={(e) => updateCommittee(index, e.target.value)}
+                  className={
+                    index === 0
+                      ? readOnlyClass
+                      : inputClass(errors[`committee.${index}`])
+                  }
+                />
+                {index === 0 && (
+                  <span className="px-3 py-1 rounded-full bg-[#eef4f1] border border-[#aec3b0] text-[#124559] text-xs font-semibold whitespace-nowrap">
+                    Chair (PI)
+                  </span>
+                )}
+                {index > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setField(
+                        "committeeMembers",
+                        form.committeeMembers.filter((_, i) => i !== index),
+                      )
+                    }
+                    className="h-10 w-10 shrink-0 flex items-center justify-center text-red-600 border border-red-200 rounded-lg hover:bg-red-50 hover:border-red-300 transition"
+                    aria-label={`Remove committee member ${index + 1}`}
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+              <FieldError message={errors[`committee.${index}`]} />
+            </div>
+          ))}
+          <button
+            type="button"
+            onClick={() =>
+              setField("committeeMembers", [...form.committeeMembers, ""])
+            }
+            className={`${outlineBtn} mt-1`}
+          >
+            + Add Member
+          </button>
+          <FieldError message={errors.committee} />
+        </Section>
+
+        {/* MEETING + INTERVIEW */}
+        <Section
+          title="Meeting & Interview"
+          description="When and where the committee met and interviewed"
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <Label htmlFor="of-meetingDate">Meeting Date</Label>
+              <input
+                id="of-meetingDate"
+                type="date"
+                name="meetingDate"
+                max={todayISO()}
+                value={form.meetingDate}
+                onChange={handleChange}
+                onClick={openPicker}
+                className={`${inputClass(errors.meetingDate)} cursor-pointer`}
+              />
+              <FieldError message={errors.meetingDate} />
+            </div>
+
+            <div>
+              <p className="block text-sm font-medium mb-1 text-gray-700">
+                Meeting Time
+              </p>
+              <TimeRange
+                idPrefix="of-meetingTime"
+                from={form.meetingTimeFrom}
+                to={form.meetingTimeTo}
+                fromName="meetingTimeFrom"
+                toName="meetingTimeTo"
+                error={errors.meetingTime}
+                onChange={handleChange}
+              />
+              <FieldError message={errors.meetingTime} />
+            </div>
+
+            <div className="md:col-span-2">
+              <Label htmlFor="of-meetingVenue">Meeting Venue</Label>
+              <input
+                id="of-meetingVenue"
+                type="text"
+                name="meetingVenue"
+                placeholder="e.g. 112, ED1, IIT Bhilai"
+                value={form.meetingVenue}
+                onChange={handleChange}
+                className={inputClass(errors.meetingVenue)}
+              />
+              <FieldError message={errors.meetingVenue} />
+            </div>
+
+            <div>
+              <Label htmlFor="of-interviewDate">Date of Interview</Label>
+              <input
+                id="of-interviewDate"
+                type="date"
+                name="interviewDate"
+                max={form.meetingDate || todayISO()}
+                value={form.interviewDate}
+                onChange={handleChange}
+                onClick={openPicker}
+                className={`${inputClass(errors.interviewDate)} cursor-pointer`}
+              />
+              <FieldError message={errors.interviewDate} />
+            </div>
+
+            <div>
+              <Label htmlFor="of-interviewType">Interview Type</Label>
+              <select
+                id="of-interviewType"
+                name="interviewType"
+                value={form.interviewType}
+                onChange={handleChange}
+                className={inputClass(false)}
+              >
+                {INTERVIEW_TYPES.map((type) => (
+                  <option key={type} value={type}>
+                    {type}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <Label htmlFor="of-interviewVenue">Interview Venue</Label>
+              <input
+                id="of-interviewVenue"
+                type="text"
+                name="interviewVenue"
+                placeholder="e.g. 112, ED1, IIT Bhilai"
+                value={form.interviewVenue}
+                onChange={handleChange}
+                className={inputClass(errors.interviewVenue)}
+              />
+              <FieldError message={errors.interviewVenue} />
+            </div>
+
+            <div>
+              <p className="block text-sm font-medium mb-1 text-gray-700">
+                Interview Time
+              </p>
+              <TimeRange
+                idPrefix="of-interviewTime"
+                from={form.interviewTimeFrom}
+                to={form.interviewTimeTo}
+                fromName="interviewTimeFrom"
+                toName="interviewTimeTo"
+                error={errors.interviewTime}
+                onChange={handleChange}
+              />
+              <FieldError message={errors.interviewTime} />
+            </div>
+          </div>
+        </Section>
+
+        {/* APPLIED + APPEARED */}
+        <Section
+          title="Candidates"
+          description="One name per line. Everyone who appeared must be in the applied list."
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <Label htmlFor="of-applied">
+                Applied candidates{" "}
+                <span className="ml-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">
+                  {applied.length}
+                </span>
+              </Label>
+              <textarea
+                id="of-applied"
+                rows={10}
+                value={form.appliedText}
+                onChange={(e) => setField("appliedText", e.target.value)}
+                className={inputClass(errors.applied)}
+              />
+              <FieldError message={errors.applied} />
+            </div>
+
+            <div>
+              <Label htmlFor="of-appeared">
+                Appeared for interview{" "}
+                <span className="ml-1 rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">
+                  {appeared.length}
+                </span>
+              </Label>
+              <textarea
+                id="of-appeared"
+                rows={10}
+                value={form.appearedText}
+                onChange={(e) => setField("appearedText", e.target.value)}
+                className={inputClass(errors.appeared)}
+              />
+              <FieldError message={errors.appeared} />
+            </div>
+          </div>
+        </Section>
+
+        {/* SELECTED */}
+        <Section
+          title="Selected Candidates"
+          description="Recommended by the committee"
+        >
+          <div className="flex flex-wrap gap-3 text-sm">
+            {postUsage.map((p) => (
+              <span
+                key={p.positionName}
+                className={`px-3 py-1 rounded-full border text-xs font-medium ${
+                  p.selected > p.numberOfPosts
+                    ? "bg-red-50 border-red-300 text-red-700"
+                    : "bg-[#eef4f1] border-[#aec3b0] text-[#124559]"
+                }`}
+              >
+                {p.positionName}: {p.selected} / {p.numberOfPosts} posts
+              </span>
+            ))}
+          </div>
+          <FieldError message={errors.posts} />
+
+          {/* Suggestions so selected names match the appeared list exactly */}
+          <datalist id="of-appeared-names">
+            {appeared.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
+
+          <div className="mt-4">
+            {selected.map((c, index) => {
+              const err = (field) => errors[`cand.${index}.${field}`];
+              const amount = Math.round(
+                (Number(c.salary) || 0) * durationInMonths(c),
+              );
+
+              return (
+                <div
+                  key={index}
+                  className="border border-gray-200 border-l-4 border-l-[#598392] rounded-xl p-4 sm:p-5 mb-4 bg-[#f8faf9]"
+                >
+                  <div className="flex justify-between items-center mb-4">
+                    <h3 className="font-semibold text-[#124559]">
+                      Candidate {index + 1}
+                      {c.name.trim() && (
+                        <span className="font-normal text-gray-500">
+                          {" "}
+                          — {c.name.trim()}
+                        </span>
                       )}
+                    </h3>
+                    {selected.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setField(
+                            "selectedCandidates",
+                            selected.filter((_, i) => i !== index),
+                          )
+                        }
+                        className="text-red-600 text-sm font-medium px-2 py-1 rounded-md hover:bg-red-50 transition"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div>
+                      <Label htmlFor={`of-c${index}-name`}>Name</Label>
+                      <input
+                        id={`of-c${index}-name`}
+                        type="text"
+                        list="of-appeared-names"
+                        placeholder="Pick from the appeared list"
+                        value={c.name}
+                        onChange={(e) =>
+                          updateCandidate(index, { name: e.target.value })
+                        }
+                        className={inputClass(err("name"))}
+                      />
+                      <FieldError message={err("name")} />
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      <div>
-                        <Label htmlFor={`of-c${index}-name`}>Name</Label>
-                        <input
-                          id={`of-c${index}-name`}
-                          type="text"
-                          value={c.name}
-                          onChange={(e) =>
-                            updateCandidate(index, { name: e.target.value })
-                          }
-                          className={inputClass(err("name"))}
-                        />
-                        <FieldError message={err("name")} />
-                      </div>
+                    <div>
+                      <Label htmlFor={`of-c${index}-position`}>Position</Label>
+                      <select
+                        id={`of-c${index}-position`}
+                        value={c.position}
+                        onChange={(e) => {
+                          // Duration comes from the advertised position
+                          // (can still be changed)
+                          const advertised = ad.positions.find(
+                            (p) => p.positionName === e.target.value,
+                          );
+                          updateCandidate(index, {
+                            position: e.target.value,
+                            ...(advertised && {
+                              durationValue: advertised.durationValue,
+                              durationUnit: advertised.durationUnit,
+                            }),
+                          });
+                        }}
+                        className={inputClass(err("position"))}
+                      >
+                        <option value="">Select position</option>
+                        {ad.positions.map((p) => (
+                          <option key={p.positionName} value={p.positionName}>
+                            {p.positionName}
+                          </option>
+                        ))}
+                      </select>
+                      <FieldError message={err("position")} />
+                    </div>
 
-                      <div>
-                        <Label htmlFor={`of-c${index}-position`}>Position</Label>
-                        <select
-                          id={`of-c${index}-position`}
-                          value={c.position}
-                          onChange={(e) => {
-                            // Duration comes from the advertised position
-                            // (can still be changed)
-                            const advertised = ad.positions.find(
-                              (p) => p.positionName === e.target.value,
-                            );
+                    <div>
+                      <Label htmlFor={`of-c${index}-salary`}>
+                        Salary per month (₹)
+                      </Label>
+                      <input
+                        id={`of-c${index}-salary`}
+                        type="number"
+                        min="0"
+                        value={c.salary}
+                        onChange={(e) =>
+                          updateCandidate(index, { salary: e.target.value })
+                        }
+                        className={inputClass(err("salary"))}
+                      />
+                      <FieldError message={err("salary")} />
+                    </div>
+
+                    <div>
+                      <Label htmlFor={`of-c${index}-duration`}>Duration</Label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          id={`of-c${index}-duration`}
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={c.durationValue}
+                          onChange={(e) =>
                             updateCandidate(index, {
-                              position: e.target.value,
-                              ...(advertised && {
-                                durationValue: advertised.durationValue,
-                                durationUnit: advertised.durationUnit,
-                              }),
-                            });
-                          }}
-                          className={inputClass(err("position"))}
+                              durationValue: e.target.value,
+                            })
+                          }
+                          className={inputClass(err("duration"))}
+                        />
+                        <select
+                          aria-label="Duration unit"
+                          value={c.durationUnit}
+                          onChange={(e) =>
+                            updateCandidate(index, {
+                              durationUnit: e.target.value,
+                            })
+                          }
+                          className={inputClass(false)}
                         >
-                          <option value="">Select position</option>
-                          {ad.positions.map((p) => (
-                            <option key={p.positionName} value={p.positionName}>
-                              {p.positionName}
+                          {DURATION_UNITS.map((unit) => (
+                            <option key={unit} value={unit}>
+                              {unit}
                             </option>
                           ))}
                         </select>
-                        <FieldError message={err("position")} />
                       </div>
-
-                      <div>
-                        <Label htmlFor={`of-c${index}-salary`}>
-                          Salary per month (₹)
-                        </Label>
-                        <input
-                          id={`of-c${index}-salary`}
-                          type="number"
-                          min="0"
-                          value={c.salary}
-                          onChange={(e) =>
-                            updateCandidate(index, { salary: e.target.value })
-                          }
-                          className={inputClass(err("salary"))}
-                        />
-                        <FieldError message={err("salary")} />
-                      </div>
-
-                      <div>
-                        <Label htmlFor={`of-c${index}-duration`}>Duration</Label>
-                        <div className="grid grid-cols-2 gap-2">
-                          <input
-                            id={`of-c${index}-duration`}
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={c.durationValue}
-                            onChange={(e) =>
-                              updateCandidate(index, {
-                                durationValue: e.target.value,
-                              })
-                            }
-                            className={inputClass(err("duration"))}
-                          />
-                          <select
-                            aria-label="Duration unit"
-                            value={c.durationUnit}
-                            onChange={(e) =>
-                              updateCandidate(index, {
-                                durationUnit: e.target.value,
-                              })
-                            }
-                            className={inputClass(false)}
-                          >
-                            {DURATION_UNITS.map((unit) => (
-                              <option key={unit} value={unit}>
-                                {unit}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <FieldError message={err("duration")} />
-                      </div>
-
-                      <div>
-                        <Label htmlFor={`of-c${index}-email`}>Email ID</Label>
-                        <input
-                          id={`of-c${index}-email`}
-                          type="email"
-                          value={c.email}
-                          onChange={(e) =>
-                            updateCandidate(index, { email: e.target.value })
-                          }
-                          className={inputClass(err("email"))}
-                        />
-                        <FieldError message={err("email")} />
-                      </div>
-
-                      <div>
-                        <Label htmlFor={`of-c${index}-contact`}>Contact No</Label>
-                        <input
-                          id={`of-c${index}-contact`}
-                          type="tel"
-                          value={c.contact}
-                          onChange={(e) =>
-                            updateCandidate(index, { contact: e.target.value })
-                          }
-                          className={inputClass(err("contact"))}
-                        />
-                        <FieldError message={err("contact")} />
-                      </div>
+                      <FieldError message={err("duration")} />
                     </div>
 
-                    <p className="text-sm text-gray-600 mt-3">
-                      Amount: {formatAmount(c.salary)} ×{" "}
-                      {Number(durationInMonths(c).toFixed(2))} months ={" "}
-                      <span className="font-semibold">{formatAmount(amount)}</span>
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
+                    <div>
+                      <Label htmlFor={`of-c${index}-email`}>Email ID</Label>
+                      <input
+                        id={`of-c${index}-email`}
+                        type="email"
+                        value={c.email}
+                        onChange={(e) =>
+                          updateCandidate(index, { email: e.target.value })
+                        }
+                        className={inputClass(err("email"))}
+                      />
+                      <FieldError message={err("email")} />
+                    </div>
 
+                    <div>
+                      <Label htmlFor={`of-c${index}-contact`}>Contact No</Label>
+                      <input
+                        id={`of-c${index}-contact`}
+                        type="tel"
+                        value={c.contact}
+                        onChange={(e) =>
+                          updateCandidate(index, { contact: e.target.value })
+                        }
+                        className={inputClass(err("contact"))}
+                      />
+                      <FieldError message={err("contact")} />
+                    </div>
+                  </div>
+
+                  <p className="text-sm text-gray-600 mt-4 pt-3 border-t border-gray-200">
+                    Amount: {formatAmount(c.salary)} ×{" "}
+                    {Number(durationInMonths(c).toFixed(2))} months ={" "}
+                    <span className="font-semibold">
+                      {formatAmount(amount)}
+                    </span>
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              setField("selectedCandidates", [...selected, emptyCandidate()])
+            }
+            className={outlineBtn}
+          >
+            + Add Candidate
+          </button>
+
+          {/* Total vs the amount approved in phase 1 */}
+          <div
+            className={`mt-5 p-4 sm:p-5 rounded-xl border grid grid-cols-1 sm:grid-cols-3 gap-4 sm:divide-x ${
+              errors.total
+                ? "bg-red-50 border-red-300 divide-red-200"
+                : "bg-[#eef4f1] border-[#aec3b0] divide-[#aec3b0]"
+            }`}
+          >
+            <div>
+              <p className="text-sm text-gray-600">Approved in phase 1</p>
+              <p className="text-xl font-bold text-gray-800">
+                {formatAmount(approvedAmount)}
+              </p>
+            </div>
+            <div className="sm:pl-4">
+              <p className="text-sm text-gray-600">
+                Total (salary × duration of all selected)
+              </p>
+              <p
+                className={`text-xl font-bold ${
+                  errors.total ? "text-red-600" : "text-[#124559]"
+                }`}
+              >
+                {formatAmount(totalAmount)}
+              </p>
+            </div>
+            <div className="sm:pl-4">
+              <p className="text-sm text-gray-600">Remaining</p>
+              <p
+                className={`text-xl font-bold ${
+                  approvedAmount - totalAmount < 0
+                    ? "text-red-600"
+                    : "text-green-700"
+                }`}
+              >
+                {formatAmount(approvedAmount - totalAmount)}
+              </p>
+            </div>
+          </div>
+          <FieldError message={errors.total} />
+        </Section>
+
+        {/* PRINT */}
+        <Section
+          title="Print for Signatures"
+          description="Download the MoM and get it signed by all committee members"
+        >
+          <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 sm:p-4 text-sm text-amber-900">
+            Your form is saved — you can come back later to upload the signed
+            MoM. <strong>Do not change the details after printing</strong>, or
+            the MoM has to be printed and signed again.
+          </div>
+
+          {momDownloadedAt && !momChanged && (
+            <p className="mb-4 inline-flex items-center gap-2 rounded-lg bg-green-50 border border-green-200 px-3 py-2 text-sm text-green-800">
+              ✓ MoM downloaded {formatDateTime(momDownloadedAt)} — matches the
+              current details
+            </p>
+          )}
+
+          <div className="flex flex-col sm:flex-row flex-wrap gap-3">
             <button
               type="button"
-              onClick={() =>
-                setField("selectedCandidates", [...selected, emptyCandidate()])
-              }
-              className="bg-blue-600 text-white px-4 py-2 rounded-lg"
+              onClick={() => downloadPdf("mom")}
+              disabled={Boolean(busy)}
+              className={primaryBtn}
             >
-              + Add Candidate
+              {busy === "mom" ? "Generating..." : "Download MoM (PDF)"}
             </button>
-
-            {/* Total vs the amount approved in phase 1 */}
-            <div
-              className={`mt-4 p-4 rounded-xl border grid grid-cols-1 sm:grid-cols-3 gap-3 ${
-                errors.total ? "bg-red-50 border-red-300" : "bg-blue-50 border-blue-200"
-              }`}
-            >
-              <div>
-                <p className="text-sm text-gray-600">Approved in phase 1</p>
-                <p className="text-xl font-bold text-gray-800">
-                  {formatAmount(approvedAmount)}
-                </p>
-              </div>
-              <div>
-                <p className="text-sm text-gray-600">
-                  Total (salary × duration of all selected)
-                </p>
-                <p
-                  className={`text-xl font-bold ${
-                    errors.total ? "text-red-600" : "text-blue-700"
-                  }`}
-                >
-                  {formatAmount(totalAmount)}
-                </p>
-              </div>
-              <div>
-                <p className="text-sm text-gray-600">Remaining</p>
-                <p
-                  className={`text-xl font-bold ${
-                    approvedAmount - totalAmount < 0
-                      ? "text-red-600"
-                      : "text-green-700"
-                  }`}
-                >
-                  {formatAmount(approvedAmount - totalAmount)}
-                </p>
-              </div>
-            </div>
-            <FieldError message={errors.total} />
-          </Section>
-
-          {/* PRINT */}
-          <Section title="Print for Signatures">
-            <p className="text-sm text-gray-600 mb-3">
-              Download the MoM, print it and get it signed by all committee
-              members. Your form is saved — you can come back later to upload
-              the signed MoM. Do not change the details after printing, or the
-              MoM has to be printed and signed again.
-            </p>
-
-            {momDownloadedAt && !momChanged && (
-              <p className="text-sm text-green-700 mb-3">
-                ✓ MoM downloaded {formatDateTime(momDownloadedAt)} — matches the
-                current details
-              </p>
-            )}
-
-            <div className="flex flex-wrap gap-3">
-              <button
-                type="button"
-                onClick={() => downloadPdf("mom")}
-                disabled={Boolean(busy)}
-                className="px-4 py-2 rounded-lg bg-gray-800 text-white disabled:bg-gray-400"
-              >
-                {busy === "mom" ? "Generating..." : "Download MoM (PDF)"}
-              </button>
-              <button
-                type="button"
-                onClick={() => downloadPdf("letter")}
-                disabled={Boolean(busy)}
-                className="px-4 py-2 rounded-lg bg-gray-800 text-white disabled:bg-gray-400"
-              >
-                {busy === "letter" ? "Generating..." : "Download Request Letter (PDF)"}
-              </button>
-            </div>
-            <FieldError message={errors.print} />
-          </Section>
-
-          {/* UPLOAD + SIGN */}
-          <Section title="Upload & Sign">
-            <div className="space-y-6">
-              <div>
-                <Label htmlFor="of-mom">Signed MoM (scanned PDF, max 5MB)</Label>
-                <input
-                  id="of-mom"
-                  type="file"
-                  accept=".pdf,application/pdf"
-                  onChange={handleMomChange}
-                  className={`w-full p-2 border rounded ${errors.mom ? "border-red-500" : ""}`}
-                />
-                <FieldError message={errors.mom} />
-              </div>
-
-              <div>
-                <Label htmlFor="of-key">Upload Your Signing Key (.pem)</Label>
-                <input
-                  id="of-key"
-                  type="file"
-                  accept=".pem"
-                  onChange={handleKeyFileChange}
-                  className={`w-full p-2 border rounded ${errors.key ? "border-red-500" : ""}`}
-                />
-                <p className="text-xs text-gray-500 mt-1">
-                  The key is used in your browser only and is never uploaded.
-                </p>
-                {keyInfo && !errors.key && (
-                  <p className={`text-sm mt-1 ${keyInfo.color}`}>{keyInfo.text}</p>
-                )}
-                <FieldError message={errors.key} />
-              </div>
-            </div>
-          </Section>
-
-          {/* SUBMIT */}
-          <div>
-            {shownErrors && errorCount > 0 && (
-              <p role="alert" className="mb-3 text-red-600 font-medium">
-                Please fix {errorCount} problem{errorCount > 1 ? "s" : ""}{" "}
-                highlighted above.
-              </p>
-            )}
-
             <button
-              type="submit"
-              disabled={Boolean(busy) || keyStatus === "checking"}
-              className="btn-primary bg-blue-700 hover:bg-blue-800 disabled:bg-gray-400"
+              type="button"
+              onClick={() => downloadPdf("letter")}
+              disabled={Boolean(busy)}
+              className={outlineBtn}
             >
-              {busy === "submit"
-                ? "Submitting..."
-                : keyStatus === "checking"
-                  ? "Checking key..."
-                  : "Submit to DRRD"}
+              {busy === "letter"
+                ? "Generating..."
+                : "Download Request Letter (PDF)"}
             </button>
           </div>
-        </form>
-      </div>
-    </div>
+          <FieldError message={errors.print} />
+        </Section>
+
+        {/* UPLOAD + SIGN */}
+        <Section
+          title="Upload & Sign"
+          description="Upload the signed MoM and sign with your key"
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div>
+              <Label htmlFor="of-mom">Signed MoM (scanned PDF, max 5MB)</Label>
+              <input
+                id="of-mom"
+                type="file"
+                accept=".pdf,application/pdf"
+                onChange={handleMomChange}
+                className={fileInputClass(errors.mom)}
+              />
+              <FieldError message={errors.mom} />
+            </div>
+
+            <div>
+              <Label htmlFor="of-key">Upload Your Signing Key (.pem)</Label>
+              <input
+                id="of-key"
+                type="file"
+                accept=".pem"
+                onChange={handleKeyFileChange}
+                className={fileInputClass(errors.key)}
+              />
+              <p className="text-xs text-gray-500 mt-1">
+                The key is used in your browser only and is never uploaded.
+              </p>
+              {keyInfo && !errors.key && (
+                <p className={`text-sm mt-1 ${keyInfo.color}`}>
+                  {keyInfo.text}
+                </p>
+              )}
+              <FieldError message={errors.key} />
+            </div>
+          </div>
+        </Section>
+
+        {/* SUBMIT */}
+        <SubmitBar
+          message="The request goes to DRRD for verification."
+          error={
+            shownErrors && errorCount > 0
+              ? `Please fix ${errorCount} problem${errorCount > 1 ? "s" : ""} highlighted above.`
+              : ""
+          }
+        >
+          <button
+            type="submit"
+            disabled={Boolean(busy) || keyStatus === "checking"}
+            className={`${primaryBtn} sm:min-w-[180px]`}
+          >
+            {busy === "submit"
+              ? "Submitting..."
+              : keyStatus === "checking"
+                ? "Checking key..."
+                : "Submit to DRRD"}
+          </button>
+        </SubmitBar>
+      </form>
+    </FormPage>
   );
 }

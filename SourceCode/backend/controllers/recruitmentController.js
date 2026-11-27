@@ -1,11 +1,15 @@
 import Recruitment from "../models/recruitmentModel.js";
 import path from "path";
-import crypto from "crypto";
 import { isDispatched } from "../utils/recruitmentWorkflow.js";
 import ProjectRegistration from "../models/projectRegistrationModel.js";
 import User from "../models/user.js";
 import uploadPdfToCloudinary from "../utils/uploadPdfToCloudinary.js";
 import { loadLogos, launchBrowser, renderPdf } from "../utils/pdfUtils.js";
+import { verifyFormSignature } from "../utils/signature.js";
+import { requireWord } from "../utils/fileGuards.js";
+import { HttpError, sendCaught, parseJsonField } from "../utils/http.js";
+import { assertValid } from "../middleware/validate.js";
+import { recruitmentForm } from "../validators/recruitmentSchemas.js";
 import {
   STAGES,
   getStage,
@@ -21,6 +25,71 @@ import {
   releaseFund,
   getProjectFunds,
 } from "../utils/recruitmentWorkflow.js";
+
+// ======================================
+// ATOMIC STAGE CHANGE
+// A request may only leave its current stage once. The handlers below change
+// the document in memory (as before), then commit() writes those changes with
+// one update that matches only while the request is STILL at the stage it was
+// loaded at. If someone else acted first (double click, two desks, a replay)
+// nothing is written and the caller gets a 409.
+//
+// `before` = recruitment.toObject() taken just before the in-memory changes.
+// Returns the saved document and a rollback() that undoes the commit, for the
+// rare case where a follow-up step (releasing money) fails.
+// ======================================
+const getPath = (object, path) =>
+  path.split(".").reduce((value, key) => value?.[key], object);
+
+const commit = async (recruitment, before) => {
+  const after = recruitment.toObject();
+
+  const set = {};
+  const undoSet = {};
+  const undoUnset = {};
+
+  for (const path of recruitment.directModifiedPaths()) {
+    if (path === "history" || path.startsWith("history.")) continue;
+
+    set[path] = getPath(after, path);
+
+    const previous = getPath(before, path);
+    if (previous === undefined) undoUnset[path] = "";
+    else undoSet[path] = previous;
+  }
+
+  const entry = after.history[after.history.length - 1];
+
+  // requests created before stages existed have no stored stage
+  const stageFilter = before.stage
+    ? { stage: before.stage }
+    : { stage: { $exists: false } };
+
+  const updated = await Recruitment.findOneAndUpdate(
+    { _id: recruitment._id, ...stageFilter },
+    { $set: set, $push: { history: entry } },
+    { new: true },
+  );
+
+  if (!updated) {
+    throw new HttpError(
+      409,
+      "This request was just acted on by someone else. Refresh to see its current status.",
+    );
+  }
+
+  const rollback = () =>
+    Recruitment.findOneAndUpdate(
+      { _id: recruitment._id, "history._id": entry._id },
+      {
+        ...(Object.keys(undoSet).length && { $set: undoSet }),
+        ...(Object.keys(undoUnset).length && { $unset: undoUnset }),
+        $pull: { history: { _id: entry._id } },
+      },
+    );
+
+  return { updated, rollback };
+};
 
 // ======================================
 // FINAL (SIGNED) APPROVAL LETTER
@@ -242,84 +311,37 @@ const validateRecruitmentForm = (form) => {
   return null;
 };
 
-// Amount of this head already asked for by requests that are still in
-// progress but not yet blocked by R&D (blocked ones are already deducted)
-const getInProcessAmount = async (projectCode, fundHead) => {
-  const open = await Recruitment.find({
-    "signedPayload.projectCode": projectCode,
-    "signedPayload.fundHead": fundHead,
-    status: "Pending",
-    fundBlocked: { $ne: true },
-  })
-    .select("signedPayload.requestedAmount")
-    .lean();
-
-  return open.reduce(
-    (total, r) => total + (Number(r.signedPayload?.requestedAmount) || 0),
-    0,
-  );
-};
-
 const createRecruitmentAdvertisement = async (req, res) => {
   let browser;
 
   try {
-    if (req.user.role !== "PI") {
-      return res.status(403).json({
-        success: false,
-        message: "Unauthorized",
-      });
-    }
-
     // =========================
     // DIGITAL SIGNATURE VERIFY
     // =========================
 
-    if (!req.body.payload) {
-      return res.status(400).json({
-        success: false,
-        message: "Payload missing",
-      });
-    }
-
-    if (!req.body.signature) {
-      return res.status(400).json({
-        success: false,
-        message: "Signature missing",
-      });
-    }
-
     // Everything saved and printed comes from the signature-verified payload,
     // so what is stored is exactly what was signed.
-    const parsedPayload = JSON.parse(req.body.payload);
+    const parsedPayload = parseJsonField(req.body.payload, "payload");
+    assertValid(recruitmentForm, parsedPayload, "Form");
 
-    const user = await User.findOne({
-      email: req.user.email,
-    });
+    const user = await User.findById(req.user.id);
 
     if (!user || !user.publicKey) {
-      return res.status(404).json({
-        success: false,
-        message: "Public key not found",
-      });
+      throw new HttpError(404, "Public key not found");
     }
 
-    const verify = crypto.createVerify("RSA-SHA256");
-
-    verify.update(req.body.payload);
-
-    verify.end();
-
-    const isValid = verify.verify(
-      user.publicKey,
-      Buffer.from(req.body.signature, "base64"),
-    );
-
-    if (!isValid) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid private key uploaded. Signature verification failed",
-      });
+    if (
+      !verifyFormSignature(
+        user.publicKey,
+        req.body.payload,
+        parsedPayload,
+        req.body.signature,
+      )
+    ) {
+      throw new HttpError(
+        400,
+        "Invalid private key uploaded. Signature verification failed",
+      );
     }
 
     // ======================================
@@ -328,25 +350,18 @@ const createRecruitmentAdvertisement = async (req, res) => {
 
     const formError = validateRecruitmentForm(parsedPayload);
 
-    if (formError) {
-      return res.status(400).json({
-        success: false,
-        message: formError,
-      });
-    }
+    if (formError) throw new HttpError(400, formError);
 
     // ======================================
     // APPLICATION FORM (Word .doc / .docx)
     // ======================================
 
-    const applicationExt = path.extname(req.file?.originalname || "").toLowerCase();
-
-    if (!req.file || ![".doc", ".docx"].includes(applicationExt)) {
-      return res.status(400).json({
-        success: false,
-        message: "Application form must be a Word file (.doc or .docx)",
-      });
+    if (!req.file) {
+      throw new HttpError(400, "Application form must be a Word file (.doc or .docx)");
     }
+    requireWord(req.file);
+
+    const applicationExt = path.extname(req.file.originalname).toLowerCase();
 
     // ======================================
     // FIND PROJECT - must be this PI's own approved project
@@ -354,21 +369,13 @@ const createRecruitmentAdvertisement = async (req, res) => {
 
     const project = await findProjectByCode(parsedPayload.projectCode);
 
-    if (!project) {
-      return res.status(404).json({
-        success: false,
-        message: "Project not found",
-      });
-    }
+    if (!project) throw new HttpError(404, "Project not found");
 
     if (
       project.piSubmission?.submittedBy !== req.user.email ||
       String(project._id) !== String(parsedPayload.projectId)
     ) {
-      return res.status(403).json({
-        success: false,
-        message: "You can only raise requests for your own project",
-      });
+      throw new HttpError(403, "You can only raise requests for your own project");
     }
 
     if (
@@ -377,35 +384,25 @@ const createRecruitmentAdvertisement = async (req, res) => {
         parsedPayload.fundHead,
       )
     ) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid fund head",
-      });
+      throw new HttpError(400, "Invalid fund head");
     }
 
     // ======================================
     // INSUFFICIENT FUND CHECK
-    // Available = sanctioned - blocked - other requests still in progress.
-    // Fund is only blocked later, at the R&D fund check.
+    // Available = sanctioned - blocked - utilised. Other pending requests
+    // are NOT subtracted: each request is checked on its own and the fund is
+    // blocked only at the R&D fund check, so whichever R&D approves first
+    // gets the amount (blockFund is atomic, a later one fails if short).
     // ======================================
 
     const requestedAmount = Number(parsedPayload.requestedAmount) || 0;
-    const inProcessAmount = await getInProcessAmount(
-      parsedPayload.projectCode,
-      parsedPayload.fundHead,
-    );
-    const currentFund =
-      getAvailableFund(project, parsedPayload.fundHead) - inProcessAmount;
+    const currentFund = getAvailableFund(project, parsedPayload.fundHead);
 
     if (requestedAmount > currentFund) {
-      return res.status(400).json({
-        success: false,
-        message:
-          `Insufficient available fund. Available: ₹${currentFund}` +
-          (inProcessAmount
-            ? ` (₹${inProcessAmount} is already requested by your other pending requests)`
-            : ""),
-      });
+      throw new HttpError(
+        400,
+        `Insufficient available fund. Available: ₹${currentFund}`,
+      );
     }
 
     // ======================================
@@ -456,24 +453,22 @@ const createRecruitmentAdvertisement = async (req, res) => {
     // raw files keep their extension in the public id.
     // ======================================
 
-    const stamp = Date.now();
-
     const applicationUpload = await uploadPdfToCloudinary(
       req.file.buffer,
       "e-procura-application-forms",
-      `application-form-${stamp}${applicationExt}`,
+      `application-form${applicationExt}`,
     );
 
     const adUpload = await uploadPdfToCloudinary(
       adPdf,
       "e-procura-generated-pdfs",
-      `recruitment-${stamp}.pdf`,
+      "recruitment.pdf",
     );
 
     const letterUpload = await uploadPdfToCloudinary(
       letterPdf,
       "e-procura-generated-pdfs",
-      `approval-letter-${stamp}.pdf`,
+      "approval-letter.pdf",
     );
 
     // ======================================
@@ -486,7 +481,7 @@ const createRecruitmentAdvertisement = async (req, res) => {
       requestedBy: req.user.email,
       attachment: applicationUpload.secure_url,
       attachmentPublicId: applicationUpload.public_id,
-      attachmentOriginalName: req.file.originalname,
+      attachmentOriginalName: path.basename(req.file.originalname).slice(0, 120),
       signedPayload: parsedPayload,
       signaturePI: req.body.signature,
       recruitmentAdPath: adUpload.secure_url,
@@ -514,13 +509,13 @@ const createRecruitmentAdvertisement = async (req, res) => {
       recruitment,
     });
   } catch (error) {
-    console.error("Recruitment advertisement error:", error);
-
-    // Same as the other recruitment actions: show the reason to the user
-    res.status(500).json({
-      success: false,
-      message: error.message || "Server Error",
-    });
+    // validation / business errors are shown as they are; a failure while
+    // building or uploading the PDFs gets a generic message (details in the log)
+    sendCaught(
+      res,
+      error,
+      "Could not generate or upload the documents. Please try again.",
+    );
   } finally {
     // Never leave a Chromium process running after an error
     if (browser) await browser.close().catch(() => {});
@@ -534,9 +529,10 @@ const getAllRecruitments = async (req, res) => {
     // FETCH ALL RECRUITMENTS
     // ======================================
 
-    const recruitments = await Recruitment.find().sort({
-      createdAt: -1,
-    });
+    // newest first, capped so the page cannot grow without bound
+    const recruitments = await Recruitment.find().sort({ createdAt: -1 }).limit(500);
+
+    const projectLookups = new Map();
 
     // ======================================
     // ENRICH WITH LIVE FUND DATA
@@ -546,9 +542,12 @@ const getAllRecruitments = async (req, res) => {
       recruitments.map(async (recruitment) => {
         const form = getSignedPayload(recruitment);
 
-        // Find actual project
+        // Find actual project (looked up once per project code)
 
-        const project = await findProjectByCode(form.projectCode);
+        if (!projectLookups.has(form.projectCode)) {
+          projectLookups.set(form.projectCode, findProjectByCode(form.projectCode));
+        }
+        const project = await projectLookups.get(form.projectCode);
 
         // Live fund balance of the head
 
@@ -591,10 +590,7 @@ const getAllRecruitments = async (req, res) => {
   } catch (error) {
     console.error("Get recruitments error:", error);
 
-    res.status(500).json({
-      success: false,
-      message: "Server Error",
-    });
+    sendCaught(res, error);
   }
 };
 
@@ -676,6 +672,8 @@ const approveRecruitment = async (req, res) => {
     // Final status is set when DRRD sends the file to the PI
     // ======================================
 
+    const before = recruitment.toObject();
+
     recruitment.stage = STAGES.DRRD_DISPATCH;
 
     recruitment.history.push({
@@ -688,7 +686,7 @@ const approveRecruitment = async (req, res) => {
       payload,
     });
 
-    await recruitment.save();
+    const { updated } = await commit(recruitment, before);
 
     // ======================================
     // RESPONSE
@@ -697,15 +695,12 @@ const approveRecruitment = async (req, res) => {
     res.status(200).json({
       success: true,
       message: "Recruitment Approved",
-      recruitment,
+      recruitment: updated,
     });
   } catch (error) {
     console.error("Approve recruitment error:", error);
 
-    res.status(500).json({
-      success: false,
-      message: error.message || "Server Error",
-    });
+    sendCaught(res, error);
   }
 };
 
@@ -784,17 +779,13 @@ const rejectRecruitment = async (req, res) => {
     // REFUND BLOCKED FUND
     // ======================================
 
-    if (recruitment.fundBlocked) {
-      const form = getSignedPayload(recruitment);
+    // The request is moved on first (atomically); the money is released only
+    // by the one request that really made the move, so it can never be
+    // released twice.
+    const releasing = recruitment.fundBlocked;
+    const before = recruitment.toObject();
 
-      await releaseFund(
-        form.projectCode,
-        form.fundHead,
-        Number(form.requestedAmount) || 0,
-      );
-
-      recruitment.fundBlocked = false;
-    }
+    if (releasing) recruitment.fundBlocked = false;
 
     // ======================================
     // UPDATE STATUS
@@ -814,7 +805,22 @@ const rejectRecruitment = async (req, res) => {
       payload,
     });
 
-    await recruitment.save();
+    const { updated, rollback } = await commit(recruitment, before);
+
+    if (releasing) {
+      const form = getSignedPayload(recruitment);
+
+      try {
+        await releaseFund(
+          form.projectCode,
+          form.fundHead,
+          Number(form.requestedAmount) || 0,
+        );
+      } catch (releaseError) {
+        await rollback().catch(() => {});
+        throw releaseError;
+      }
+    }
 
     // ======================================
     // RESPONSE
@@ -823,15 +829,12 @@ const rejectRecruitment = async (req, res) => {
     res.status(200).json({
       success: true,
       message: "Recruitment Rejected & Fund Released",
-      recruitment,
+      recruitment: updated,
     });
   } catch (error) {
     console.error(error);
 
-    return res.status(500).json({
-      success: false,
-      message: error.message || "Server Error",
-    });
+    sendCaught(res, error);
   }
 };
 // ======================================
@@ -947,18 +950,13 @@ const drrdAction = async (req, res) => {
     // APPLY ACTION
     // ======================================
 
+    // Same order as the Dean's rejection: the request moves on first
+    // (atomically), the money is released after, by the winner only.
+    const releasing = action === "REJECT" && recruitment.fundBlocked;
+    const before = recruitment.toObject();
+
     if (action === "REJECT") {
-      if (recruitment.fundBlocked) {
-        const form = getSignedPayload(recruitment);
-
-        await releaseFund(
-          form.projectCode,
-          form.fundHead,
-          Number(form.requestedAmount) || 0,
-        );
-
-        recruitment.fundBlocked = false;
-      }
+      if (releasing) recruitment.fundBlocked = false;
 
       recruitment.status = "Rejected";
     }
@@ -995,20 +993,32 @@ const drrdAction = async (req, res) => {
         await generateFinalApprovalLetter(recruitment);
     }
 
-    await recruitment.save();
+    const { updated, rollback } = await commit(recruitment, before);
+
+    if (releasing) {
+      const form = getSignedPayload(recruitment);
+
+      try {
+        await releaseFund(
+          form.projectCode,
+          form.fundHead,
+          Number(form.requestedAmount) || 0,
+        );
+      } catch (releaseError) {
+        await rollback().catch(() => {});
+        throw releaseError;
+      }
+    }
 
     res.status(200).json({
       success: true,
       message: "Action recorded",
-      recruitment,
+      recruitment: updated,
     });
   } catch (error) {
     console.error("DRRD action error:", error);
 
-    res.status(500).json({
-      success: false,
-      message: error.message || "Server Error",
-    });
+    sendCaught(res, error);
   }
 };
 
@@ -1113,6 +1123,9 @@ const rndFundCheck = async (req, res) => {
 
     const availableAmount = getAvailableFund(project, form.fundHead);
 
+    const before = recruitment.toObject();
+    let blockedNow = false;
+
     if (action === "FUND_AVAILABLE") {
       const blocked = await blockFund(project, form.fundHead, requestedAmount);
 
@@ -1123,6 +1136,7 @@ const rndFundCheck = async (req, res) => {
         });
       }
 
+      blockedNow = true;
       recruitment.fundBlocked = true;
     }
 
@@ -1147,20 +1161,30 @@ const rndFundCheck = async (req, res) => {
       payload,
     });
 
-    await recruitment.save();
+    let updated;
+
+    try {
+      ({ updated } = await commit(recruitment, before));
+    } catch (commitError) {
+      // Lost a race (or the write failed): give back what was just blocked, so
+      // two simultaneous fund checks can never book the same money twice
+      if (blockedNow) {
+        await releaseFund(form.projectCode, form.fundHead, requestedAmount).catch(
+          (e) => console.error("Could not undo fund block:", e),
+        );
+      }
+      throw commitError;
+    }
 
     res.status(200).json({
       success: true,
       message: "Fund check recorded",
-      recruitment,
+      recruitment: updated,
     });
   } catch (error) {
     console.error("R&D fund check error:", error);
 
-    res.status(500).json({
-      success: false,
-      message: error.message || "Server Error",
-    });
+    sendCaught(res, error);
   }
 };
 
@@ -1443,6 +1467,8 @@ const mediaCellAction = async (req, res) => {
       });
     }
 
+    const before = recruitment.toObject();
+
     recruitment.stage = STAGES.PUBLISHED;
 
     recruitment.history.push({
@@ -1456,20 +1482,17 @@ const mediaCellAction = async (req, res) => {
       payload,
     });
 
-    await recruitment.save();
+    const { updated } = await commit(recruitment, before);
 
     res.status(200).json({
       success: true,
       message: "Marked as published",
-      recruitment,
+      recruitment: updated,
     });
   } catch (error) {
     console.error("Media cell action error:", error);
 
-    res.status(500).json({
-      success: false,
-      message: error.message || "Server Error",
-    });
+    sendCaught(res, error);
   }
 };
 

@@ -1,139 +1,139 @@
 import ProjectRegistration from "../models/projectRegistrationModel.js";
 import crypto from "crypto";
+import path from "path";
 import User from "../models/user.js";
-import cloudinary from "../config/cloudinary.js";
 import uploadPdfToCloudinary from "../utils/uploadPdfToCloudinary.js";
+import {
+  NON_DEBITABLE_HEADS,
+  getAvailableFund,
+  isSignedHead,
+  transferFund,
+} from "../utils/recruitmentWorkflow.js";
+import { verifySignature, verifyFormSignature, sha256Hex } from "../utils/signature.js";
+import { requirePdf } from "../utils/fileGuards.js";
+import { HttpError, sendCaught, parseJsonField } from "../utils/http.js";
+import { assertValid } from "../middleware/validate.js";
+import { projectForm } from "../validators/projectSchemas.js";
+import { FUND_HEADS } from "../validators/common.js";
 
-// helper for verify signature
-const verifySig = (publicKey, payload, signature) => {
-  const v = crypto.createVerify("RSA-SHA256");
-  v.update(JSON.stringify(payload));
-  v.end();
-  return v.verify(publicKey, Buffer.from(signature, "base64"));
-};
-
-const sha256 = (str) =>
-  crypto.createHash("sha256").update(str).digest("hex");
-
-const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-const parsePayload = (p) => (typeof p === "string" ? JSON.parse(p) : p);
+const padSeq = (n) => String(n).padStart(4, "0");
 
 // A sequence number is valid only if it is a whole number >= 1
 const isValidSeq = (n) => Number.isInteger(n) && n >= 1;
 
+// A PI owns the projects they submitted. Ownership comes from the email the
+// server recorded from the login token, never from a field the PI typed.
+const ownedBy = (email) => ({ "piSubmission.submittedBy": email });
 
+const isOwner = (project, user) => project.piSubmission?.submittedBy === user.email;
+
+// ======================================
 // CREATE PROJECT BY PI
+// ======================================
 export const createProject = async (req, res) => {
   try {
-    // Role check
-    if (req.user.role !== "PI") {
-      return res.status(403).json({
-        message: "Unauthorized",
-      });
-    }
+    if (!req.file) throw new HttpError(400, "attachment missing");
+    requirePdf(req.file, "Attachment must be a PDF file");
 
-    if (!req.body.formData)
-      return res.status(400).json({ msg: "formData missing" });
+    const parsedForm = parseJsonField(req.body.formData, "formData");
+    assertValid(projectForm, parsedForm, "Form");
 
-    if (!req.body.signature)
-      return res.status(400).json({ msg: "signature missing" });
+    const user = await User.findById(req.user.id).select("publicKey");
 
-    if (!req.file) return res.status(400).json({ msg: "attachment missing" });
+    if (!user?.publicKey) throw new HttpError(404, "Public key not found");
 
-    const parsedForm = JSON.parse(req.body.formData); //string to object
-    const email = req.user.email;
-    const user = await User.findOne({ email });
-
-    if (!user || !user.publicKey) {
-      return res.status(404).json({ msg: "Public key not found" });
+    // The name, employee ID and department in the signed form must be the
+    // PI's own. Everything that decides who owns the project's money is bound
+    // to the login, so a PI cannot sign a form on someone else's behalf.
+    if (
+      String(parsedForm.piEmpId) !== String(req.user.employeeId) ||
+      parsedForm.piName !== req.user.fullName ||
+      parsedForm.department !== req.user.department
+    ) {
+      throw new HttpError(
+        403,
+        "The form must carry your own name, employee ID and department",
+      );
     }
 
     // 🔐 Verify PI signature
-    const verify = crypto.createVerify("RSA-SHA256");
-    verify.update(JSON.stringify(parsedForm));
-    verify.end();
-
-    const isValid = verify.verify(
-      user.publicKey,
-      Buffer.from(req.body.signature, "base64"),
-    );
-
-    if (!isValid) {
-      return res.status(400).json({
-        msg: "Invalid private key uploaded. Signature verification failed",
-      });
+    if (
+      !verifyFormSignature(
+        user.publicKey,
+        req.body.formData,
+        parsedForm,
+        req.body.signature,
+      )
+    ) {
+      throw new HttpError(
+        400,
+        "Invalid private key uploaded. Signature verification failed",
+      );
     }
 
     // 📄 Hash uploaded PDF
-    const fileBuffer = req.file.buffer;
-
-    const backendPdfHash = crypto // Verify PDF Hash
+    const backendPdfHash = crypto
       .createHash("sha256")
-      .update(fileBuffer)
+      .update(req.file.buffer)
       .digest("hex");
 
     if (parsedForm.pdfHash !== backendPdfHash) {
-      return res.status(400).json({ msg: "PDF tampered or mismatch" });
+      throw new HttpError(400, "PDF tampered or mismatch");
     }
 
-    const total =
-      parsedForm.divisionHeads["Manpower (including Interns)"] +
-      parsedForm.divisionHeads["Equipment"] +
-      parsedForm.divisionHeads["Consumables/Contingency/Travel"] +
-      parsedForm.divisionHeads["Bootcamps/Events"] +
-      parsedForm.divisionHeads["Overhead"];
+    // The sum of the heads must not exceed the money received
+    const total = FUND_HEADS.reduce(
+      (sum, head) => sum + Number(parsedForm.divisionHeads[head]),
+      0,
+    );
 
-    if (total > parsedForm.totalFundReceived) {
-      return res.status(400).json({ msg: "Exceeds available funds" });
+    if (total > Number(parsedForm.totalFundReceived)) {
+      throw new HttpError(400, "Exceeds available funds");
     }
 
-    // ✅ Append PI submission (NO overwrite)
+    // stored under a random name: one PI's file can never replace another's
     const uploadResult = await uploadPdfToCloudinary(
       req.file.buffer,
       "e-procura-uploads",
-      req.file.originalname,
+      "sanction-order.pdf",
     );
 
-    // Create document
     const projectRegistration = await ProjectRegistration.create({
       piSubmission: {
         signedPayload: parsedForm,
-
         signaturePI: req.body.signature,
-
         attachmentUrl: uploadResult.secure_url,
         attachmentPublicId: uploadResult.public_id,
-        attachmentOriginalName: req.file.originalname,
-
-        submittedBy: email,
-
+        attachmentOriginalName: path.basename(req.file.originalname || "").slice(0, 120),
+        submittedBy: req.user.email,
         status: "PENDING",
-
         timestamp: new Date(),
       },
     });
 
-    res.status(201).json({
-      success: true,
-      projectRegistration,
-    });
+    res.status(201).json({ success: true, projectRegistration });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({
-      msg: "Server Error",
-    });
+    sendCaught(res, err);
   }
 };
 
-// Generate Empld - PI List for rnd form
+// ======================================
+// Generate Empld - PI List for the R&D project-code form
+// ======================================
 export const getPIList = async (req, res) => {
-  const piList = await User.find({ role: "PI" }).select("fullName employeeId");
-  res.json(piList);
+  try {
+    const piList = await User.find({ role: "PI", active: { $ne: false } }).select(
+      "fullName employeeId",
+    );
+    res.json(piList);
+  } catch (err) {
+    sendCaught(res, err);
+  }
 };
 
+// ======================================
 // RND: GENERATE PROJECT CODE (separate step, before approve)
-const padSeq = (n) => String(n).padStart(4, "0");
+// ======================================
 
 // Next sequence for this year + department (max of approved + 1)
 const getNextSequence = async (year, department) => {
@@ -152,100 +152,82 @@ const getNextSequence = async (year, department) => {
 
 export const getNextSequenceForProject = async (req, res) => {
   try {
-    if (req.user.role !== "RND") {
-      return res.status(403).json({ success: false, message: "Unauthorized" });
-    }
     const project = await ProjectRegistration.findById(req.params.id);
-    if (!project) {
-      return res.status(404).json({ success: false, message: "Project not found" });
-    }
+    if (!project) throw new HttpError(404, "Project not found");
+
     if (project.piSubmission.status !== "PENDING") {
-      return res.status(400).json({ success: false, message: "Project already decided" });
+      throw new HttpError(400, "Project already decided");
     }
 
     const department = project.piSubmission.signedPayload?.department;
-    if (!department) {
-      return res.status(400).json({ success: false, message: "Department missing" });
-    }
+    if (!department) throw new HttpError(400, "Department missing");
 
     const year = new Date().getFullYear();
     const sequenceNumber = await getNextSequence(year, department);
 
     res.json({ success: true, year, department, sequenceNumber });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, message: "Error fetching sequence" });
+    sendCaught(res, err, "Error fetching sequence");
   }
 };
-// PI - Get all Approved Registration Projects
+
+// ======================================
+// PI - lists. Each PI sees only their own projects.
+// ======================================
 export const getApprovedRegistrationProjects = async (req, res) => {
   try {
-    const employeeId = req.user.employeeId; // coming from JWT
-
     const projects = await ProjectRegistration.find({
-      "piSubmission.signedPayload.piEmpId": employeeId, // Must match DB field
+      ...ownedBy(req.user.email),
       "piSubmission.status": "APPROVED",
     }).sort({ "piSubmission.timestamp": -1 });
 
     res.status(200).json(projects);
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: "Server Error" });
+    sendCaught(res, error);
   }
 };
 
-// PI - Get all Registration Projects status
 export const getRegistrationStatus = async (req, res) => {
   try {
-    const employeeId = req.user.employeeId;
-
     const projects = await ProjectRegistration.find({
-      "piSubmission.signedPayload.piEmpId": employeeId,
-      "piSubmission.status": {
-        $in: ["PENDING", "REJECTED", "APPROVED"],
-      },
+      ...ownedBy(req.user.email),
+      "piSubmission.status": { $in: ["PENDING", "REJECTED", "APPROVED"] },
     }).sort({ "piSubmission.timestamp": -1 });
 
     res.status(200).json(projects);
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: "Server Error" });
+    sendCaught(res, error);
   }
 };
 
-// PI: GET SINGLE PROJECT BY ID (FOR SUMMARY)
+// PI / RND: GET SINGLE PROJECT BY ID (FOR SUMMARY)
 export const getProjectsById = async (req, res) => {
   try {
     const project = await ProjectRegistration.findById(req.params.id);
 
-    if (!project) {
-      return res.status(404).json({ message: "Project not found" });
+    if (!project) throw new HttpError(404, "Project not found");
+
+    if (req.user.role === "PI" && !isOwner(project, req.user)) {
+      throw new HttpError(403, "Access denied");
     }
-    if (
-      req.user.role === "PI" &&
-      project.piSubmission?.signedPayload?.piEmpId !== req.user.employeeId
-    ) {
-      return res.status(403).json({
-        message: "Access denied",
-      });
-    }
+
     res.json(project);
   } catch (err) {
-    console.error("Error fetching project:", err);
-    res.status(500).json({ message: "Server error" });
+    sendCaught(res, err);
   }
 };
 
-// GET FILTER BASED PROJECT REGISTRATION - ALL,PENDING,APPROVED,REJECTED
+// GET FILTER BASED PROJECT REGISTRATION - ALL, PENDING, APPROVED, REJECTED
+// R&D sees every project; a PI (if they ever call this) only their own
 export const getProjectRegistrations = async (req, res) => {
   try {
-    const { status } = req.query;
+    const { status } = req.valid.query;
 
     const filter = {};
 
-    if (status) {
-      filter["piSubmission.status"] = status;
-    }
+    if (status && status !== "ALL") filter["piSubmission.status"] = status;
+
+    if (req.user.role === "PI") Object.assign(filter, ownedBy(req.user.email));
 
     const projects = await ProjectRegistration.find(filter).sort({
       "piSubmission.timestamp": -1,
@@ -253,72 +235,86 @@ export const getProjectRegistrations = async (req, res) => {
 
     res.status(200).json(projects);
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: "Server Error" });
+    sendCaught(res, error);
   }
 };
 
+// ======================================
+// RND: approve / reject
+// Shared checks, then ONE atomic update that succeeds only while the project
+// is still PENDING, so two clicks (or two requests) cannot both decide it.
+// ======================================
+const loadForDecision = async (req, action, verb) => {
+  const { id } = req.params;
+  const { payload, signature } = req.valid.body;
+  // exactly as sent: the signature covers this object
+  const rawPayload = req.body.payload;
+
+  const rndUser = await User.findById(req.user.id).select("publicKey");
+  if (!rndUser?.publicKey) throw new HttpError(404, "RND user not found");
+
+  const project = await ProjectRegistration.findById(id);
+  if (!project) throw new HttpError(404, "Project not found");
+
+  if (project.piSubmission.status !== "PENDING") {
+    throw new HttpError(400, "Project already decided");
+  }
+
+  // 1) Re-verify the PI signature on the server
+  const pi = await User.findOne({
+    email: project.piSubmission.submittedBy,
+    role: "PI",
+  }).collation({ locale: "en", strength: 2 });
+
+  if (
+    !pi?.publicKey ||
+    !verifySignature(
+      pi.publicKey,
+      project.piSubmission.signedPayload,
+      project.piSubmission.signaturePI,
+    )
+  ) {
+    throw new HttpError(400, `PI signature is invalid. Cannot ${verb}.`);
+  }
+
+  // 2) Verify R&D's own signature
+  if (!verifySignature(rndUser.publicKey, rawPayload, signature)) {
+    throw new HttpError(
+      401,
+      "Invalid private key uploaded. Signature verification failed",
+    );
+  }
+
+  // 3) R&D must have signed this exact project and PI submission
+  if (
+    payload.projectId !== String(project._id) ||
+    payload.action !== action ||
+    payload.piSignatureHash !== sha256Hex(project.piSubmission.signaturePI)
+  ) {
+    throw new HttpError(400, "Signed data does not match the PI submission");
+  }
+
+  return { project, rndUser, rawPayload, signature, data: payload };
+};
+
+// Moves PENDING -> newStatus in one step. Returns null if someone else got
+// there first.
+const decide = (id, newStatus, rndDecision) =>
+  ProjectRegistration.findOneAndUpdate(
+    { _id: id, "piSubmission.status": "PENDING" },
+    { $set: { "piSubmission.status": newStatus, rndDecision } },
+    { new: true },
+  );
+
 export const approveProjectRegistration = async (req, res) => {
   try {
-    if (req.user.role !== "RND") {
-      return res.status(403).json({ success: false, message: "Unauthorized" });
-    }
+    const { project, rndUser, rawPayload, signature, data } =
+      await loadForDecision(req, "APPROVED", "approve");
 
-    const { id } = req.params;
-    const { payload, signature } = req.body;
-
-    const rndUser = await User.findById(req.user.id);
-    if (!rndUser?.publicKey) {
-      return res.status(404).json({ success: false, message: "RND user not found" });
-    }
-
-    const project = await ProjectRegistration.findById(id);
-    if (!project) {
-      return res.status(404).json({ success: false, message: "Project not found" });
-    }
-    if (project.piSubmission.status !== "PENDING") {
-      return res.status(400).json({ success: false, message: "Project already decided" });
-    }
-
-    // 1) Re-verify the PI signature on the server
-    const pi = await User.findOne({ email: project.piSubmission.submittedBy, role: "PI" });
-    if (
-      !pi?.publicKey ||
-      !verifySig(pi.publicKey, project.piSubmission.signedPayload, project.piSubmission.signaturePI)
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "PI signature is invalid. Cannot approve.",
-      });
-    }
-
-    // 2) Verify R&D's own signature
-    if (!verifySig(rndUser.publicKey, payload, signature)) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid private key uploaded. Signature verification failed",
-      });
-    }
-
-    // 3) R&D must have signed this exact project, PI submission and project code
-    const data = parsePayload(payload);
     const department = project.piSubmission.signedPayload?.department;
-    if (!department) {
-      return res.status(400).json({ success: false, message: "Department missing" });
-    }
+    if (!department) throw new HttpError(400, "Department missing");
 
-    if (
-      data.projectId !== String(project._id) ||
-      data.action !== "APPROVED" ||
-      data.piSignatureHash !== sha256(project.piSubmission.signaturePI)
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Signed data does not match the PI submission",
-      });
-    }
-
-    // 4) generate it in the server too and compare
+    // generate the code on the server too and compare
     const year = new Date().getFullYear();
     const expectedSeq = await getNextSequence(year, department);
     const expectedCode = `${year}/${department}/${padSeq(expectedSeq)}`;
@@ -329,147 +325,88 @@ export const approveProjectRegistration = async (req, res) => {
       Number(data.sequenceNumber) !== expectedSeq ||
       data.projectCode !== expectedCode
     ) {
-      return res.status(409).json({
-        success: false,
-        message: "Project code is outdated. Generate the code again.",
-      });
+      throw new HttpError(409, "Project code is outdated. Generate the code again.");
     }
-const actionAt = new Date();
-    // 5) save to db
-    project.piSubmission.status = "APPROVED";
-    project.rndDecision = {
-      signedPayload: payload,
-      signatureRND: signature,
-      signedById: rndUser._id,
-      year,
-      department,
-      sequenceNumber: expectedSeq,
-      actionAt
-    };
 
+    let updated;
     try {
-      await project.save();
+      updated = await decide(project._id, "APPROVED", {
+        signedPayload: rawPayload,
+        signatureRND: signature,
+        signedById: rndUser._id,
+        year,
+        department,
+        sequenceNumber: expectedSeq,
+        actionAt: new Date(),
+      });
     } catch (e) {
+      // the unique index on (year, department, sequence) stopped a duplicate
       if (e.code === 11000) {
-        
-        return res.status(409).json({
-          success: false,
-          message: "Project code was just taken. Generate the code again.",
-        });
+        throw new HttpError(409, "Project code was just taken. Generate the code again.");
       }
       throw e;
     }
 
-    res.json({ success: true, message: "Project Approved Successfully", project });
+    if (!updated) throw new HttpError(409, "Project was already decided");
+
+    res.json({ success: true, message: "Project Approved Successfully", project: updated });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, message: err.message });
+    sendCaught(res, err);
   }
 };
-
 
 // REJECTED BY RND
 export const rejectProjectRegistration = async (req, res) => {
   try {
-    if (req.user.role !== "RND") {
-      return res.status(403).json({ success: false, message: "Unauthorized" });
-    }
+    const { project, rndUser, rawPayload, signature } = await loadForDecision(
+      req,
+      "REJECTED",
+      "reject",
+    );
 
-    const { id } = req.params;
-    const { payload, signature } = req.body;
-
-    const rndUser = await User.findById(req.user.id);
-    if (!rndUser?.publicKey) {
-      return res.status(404).json({ success: false, message: "RND user not found" });
-    }
-
-    const project = await ProjectRegistration.findById(id);
-    if (!project) {
-      return res.status(404).json({ success: false, message: "Project not found" });
-    }
-    if (project.piSubmission.status !== "PENDING") {
-      return res.status(400).json({ success: false, message: "Project already decided" });
-    }
-
-    // 1) Re-verify the PI signature on the server
-    const pi = await User.findOne({ email: project.piSubmission.submittedBy, role: "PI" });
-    if (
-      !pi?.publicKey ||
-      !verifySig(pi.publicKey, project.piSubmission.signedPayload, project.piSubmission.signaturePI)
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "PI signature is invalid. Cannot reject.",
-      });
-    }
-
-    // 2) Verify R&D's own signature
-    if (!verifySig(rndUser.publicKey, payload, signature)) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid private key uploaded. Signature verification failed",
-      });
-    }
-
-    // 3) R&D must have signed this exact project and PI submission
-    const data = parsePayload(payload);
-    if (
-      data.projectId !== String(project._id) ||
-      data.action !== "REJECTED" ||
-      data.piSignatureHash !== sha256(project.piSubmission.signaturePI)
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Signed data does not match the PI submission",
-      });
-    }
-    const actionAt = new Date();
-
-    // Overwrites rndDecision, so any pre-generated project code is released
-    project.piSubmission.status = "REJECTED";
-    project.rndDecision = {
-      signedPayload: payload,
+    // Replaces rndDecision, so any pre-generated project code is released
+    const updated = await decide(project._id, "REJECTED", {
+      signedPayload: rawPayload,
       signatureRND: signature,
       signedById: rndUser._id,
-      actionAt
-    };
+      actionAt: new Date(),
+    });
 
-    await project.save();
+    if (!updated) throw new HttpError(409, "Project was already decided");
 
-    res.json({ success: true, message: "Project Rejected Successfully", project });
+    res.json({ success: true, message: "Project Rejected Successfully", project: updated });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, message: err.message });
+    sendCaught(res, err);
   }
 };
 
+// ======================================
 // VERIFY PI DIGITAL SIGNATURE FOR PROJECT REGISTRATION
+// ======================================
 export const verifyPISignature = async (req, res) => {
   try {
     const project = await ProjectRegistration.findById(req.params.id);
-    if (!project) {
-      return res.status(404).json({ success: false, message: "Project not found" });
-    }
+    if (!project) throw new HttpError(404, "Project not found");
 
     const sub = project.piSubmission;
 
     // A PI can only verify their own project
-    if (req.user.role === "PI" && sub.submittedBy !== req.user.email) {
-      return res.status(403).json({ success: false, message: "Access denied" });
+    if (req.user.role === "PI" && !isOwner(project, req.user)) {
+      throw new HttpError(403, "Access denied");
     }
 
-    const pi = await User.findOne({ email: sub.submittedBy, role: "PI" });
-    if (!pi?.publicKey) {
-      return res.status(404).json({ success: false, message: "PI public key not found" });
-    }
+    const pi = await User.findOne({ email: sub.submittedBy, role: "PI" }).collation({
+      locale: "en",
+      strength: 2,
+    });
+    if (!pi?.publicKey) throw new HttpError(404, "PI public key not found");
 
     // Exactly what the PI signed: the stored signedPayload
-    const verified = verifySig(pi.publicKey, sub.signedPayload, sub.signaturePI);
+    const verified = verifySignature(pi.publicKey, sub.signedPayload, sub.signaturePI);
 
     res.json({ success: true, verified, signedBy: pi.fullName });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, message: "Verification failed" });
+    sendCaught(res, err, "Verification failed");
   }
 };
 
@@ -477,50 +414,138 @@ export const verifyPISignature = async (req, res) => {
 export const verifyRNDSignature = async (req, res) => {
   try {
     const project = await ProjectRegistration.findById(req.params.id);
-    if (!project) {
-      return res.status(404).json({ success: false, message: "Project not found" });
-    }
+    if (!project) throw new HttpError(404, "Project not found");
 
     const piSub = project.piSubmission;
     const rndDecision = project.rndDecision;
 
-    if (req.user.role === "PI" && piSub.submittedBy !== req.user.email) {
-      return res.status(403).json({ success: false, message: "Access denied" });
+    if (req.user.role === "PI" && !isOwner(project, req.user)) {
+      throw new HttpError(403, "Access denied");
     }
 
-    if (!rndDecision?.signatureRND) {
-      return res.status(404).json({ success: false, message: "No R&D decision yet" });
-    }
+    if (!rndDecision?.signatureRND) throw new HttpError(404, "No R&D decision yet");
 
     const rnd = await User.findById(rndDecision.signedById);
-    if (!rnd?.publicKey) {
-      return res.status(404).json({ success: false, message: "R&D public key not found" });
-    }
+    if (!rnd?.publicKey) throw new HttpError(404, "R&D public key not found");
 
-    const data = parsePayload(rndDecision.signedPayload);
+    const data =
+      typeof rndDecision.signedPayload === "string"
+        ? JSON.parse(rndDecision.signedPayload)
+        : rndDecision.signedPayload;
 
-    const signatureValid = verifySig(rnd.publicKey, rndDecision.signedPayload, rndDecision.signatureRND);
+    const signatureValid = verifySignature(
+      rnd.publicKey,
+      data,
+      rndDecision.signatureRND,
+    );
 
     // R&D must have signed THIS project, THIS action, THIS PI submission
     const sameProject = data?.projectId === String(project._id);
-const sameAction = data?.action === piSub.status; // APPROVED / REJECTED
-const samePISubmission = data?.piSignatureHash === sha256(piSub.signaturePI);
-const sameSequence =
-  piSub.status !== "APPROVED" ||
-  (Number(data?.year) === rndDecision.year &&
-    data?.department === rndDecision.department &&
-    Number(data?.sequenceNumber) === rndDecision.sequenceNumber &&
-    data?.projectCode ===
-      `${rndDecision.year}/${rndDecision.department}/${padSeq(rndDecision.sequenceNumber)}`);
+    const sameAction = data?.action === piSub.status; // APPROVED / REJECTED
+    const samePISubmission = data?.piSignatureHash === sha256Hex(piSub.signaturePI);
+    const sameSequence =
+      piSub.status !== "APPROVED" ||
+      (Number(data?.year) === rndDecision.year &&
+        data?.department === rndDecision.department &&
+        Number(data?.sequenceNumber) === rndDecision.sequenceNumber &&
+        data?.projectCode ===
+          `${rndDecision.year}/${rndDecision.department}/${padSeq(rndDecision.sequenceNumber)}`);
 
-res.json({
-  success: true,
-  verified: signatureValid && sameProject && sameAction && samePISubmission && sameSequence,
-  details: { signatureValid, sameProject, sameAction, samePISubmission, sameSequence },
-  signedBy: rnd.fullName,
-});
+    res.json({
+      success: true,
+      verified:
+        signatureValid && sameProject && sameAction && samePISubmission && sameSequence,
+      details: { signatureValid, sameProject, sameAction, samePISubmission, sameSequence },
+      signedBy: rnd.fullName,
+    });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, message: "Verification failed" });
+    sendCaught(res, err, "Verification failed");
+  }
+};
+
+// ======================================
+// POST /api/projects/:id/transfer   (PI)
+// Head-wise transfer: the PI moves free balance from one head to another,
+// signed with their own key. Takes effect immediately (no approval step).
+// Manpower and Equipment can receive money but can never give it.
+// The signed amounts in piSubmission are never changed; the transfer is
+// kept in project.transferredFunds (+ in / - out) and project.fundTransfers.
+// ======================================
+export const transferHeadFund = async (req, res) => {
+  try {
+    // Shape already checked by validate({ body: transferBody }) in the route
+    const { payload, signature } = req.body;
+
+    const project = await ProjectRegistration.findById(req.params.id).lean();
+
+    if (!project) throw new HttpError(404, "Project not found");
+
+    if (!isOwner(project, req.user)) throw new HttpError(403, "Access denied");
+
+    if (project.piSubmission?.status !== "APPROVED") {
+      throw new HttpError(400, "Project is not approved yet");
+    }
+
+    const { fromHead, toHead } = payload;
+    const amount = Number(payload.amount);
+
+    if (String(payload.projectId) !== String(project._id)) {
+      throw new HttpError(400, "Signed payload is for another project");
+    }
+
+    if (!isSignedHead(project, fromHead) || !isSignedHead(project, toHead)) {
+      throw new HttpError(400, "Invalid fund head");
+    }
+
+    if (fromHead === toHead) throw new HttpError(400, "Choose two different heads");
+
+    if (NON_DEBITABLE_HEADS.includes(fromHead)) {
+      throw new HttpError(
+        400,
+        `Money cannot be moved out of "${fromHead}". It can only receive transfers.`,
+      );
+    }
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new HttpError(400, "Enter an amount greater than 0");
+    }
+
+    // Signed with the logged-in PI's own key
+    const user = await User.findById(req.user.id).select("publicKey fullName");
+
+    if (!user?.publicKey) throw new HttpError(404, "Public key not found");
+
+    if (!verifySignature(user.publicKey, payload, signature)) {
+      throw new HttpError(
+        401,
+        "Invalid private key uploaded. Signature verification failed",
+      );
+    }
+
+    const moved = await transferFund(project, fromHead, toHead, amount, {
+      fromHead,
+      toHead,
+      amount,
+      reason: String(payload.reason || ""),
+      payload,
+      signature,
+      byUserId: user._id,
+      byName: user.fullName,
+      at: new Date(),
+    });
+
+    if (!moved) {
+      throw new HttpError(
+        400,
+        `Not enough free balance in "${fromHead}". Available: ₹${getAvailableFund(project, fromHead)}`,
+      );
+    }
+
+    res.json({
+      success: true,
+      message: `₹${amount} moved from "${fromHead}" to "${toHead}"`,
+    });
+  } catch (err) {
+    sendCaught(res, err, "Transfer failed");
   }
 };

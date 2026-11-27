@@ -48,7 +48,18 @@ export const OFFER_ACTION_LABELS = {
   OFFERS_ISSUED: "Offer letters issued",
   JOINED: "Candidate joined",
   NOT_JOINED: "Candidate did not join",
+  RELEASE_FUND: "Unused fund released to PI",
+  DEDUCT_CANDIDATE: "Candidate amount deducted",
+  RETURN_TO_PI: "Fund returned to PI",
+  REFUND_CANDIDATE: "Candidate left early, unused amount refunded",
 };
+
+// R&D fund settlement after the offer letters (Fund Release tab).
+// Must match backend/utils/offerFunds.js
+export const FUND_SETTLEMENT_STAGE = "FUND_SETTLEMENT";
+export const DEDUCT_ACTION = "DEDUCT_CANDIDATE";
+export const RETURN_ACTION = "RETURN_TO_PI";
+export const REFUND_ACTION = "REFUND_CANDIDATE";
 
 // Stages each desk acts on
 const DESK_STAGES = {
@@ -63,7 +74,26 @@ export const pendingJoining = (offer) =>
     ? (offer.candidateStatus || []).filter((c) => c.status === "OFFERED").length
     : 0;
 
-// True when the request needs something from this desk
+// Offer letters issued under the new rule: the fund stays blocked until R&D
+// settles it. (Older requests have no fundHeld: their money moved when the
+// offers were issued.)
+export const holdsFund = (offer) => offer.stage === "COMPLETED" && offer.fundHeld != null;
+
+// The server sends offer.fundPosition (backend/utils/offerFunds.js):
+// { held, deducted, returned, remaining, committed, returnable, closed, candidates }
+// Something R&D can do now: money to return, or a joined candidate whose
+// amount is not deducted yet. Same rule as the server.
+export const needsFundSettlement = (offer) => {
+  const p = offer.fundPosition;
+  return Boolean(
+    p &&
+      !p.closed &&
+      (p.returnable > 0 || p.candidates.some((c) => c.canDeduct && c.status === "JOINED")),
+  );
+};
+
+// True when the request needs something from this desk on the Offer Letters
+// tab. (Fund settlement is counted on the Fund Release tab.)
 export const needsOfferAction = (offer, role) =>
   (DESK_STAGES[role] || []).includes(offer.stage) ||
   (role === "RND" && pendingJoining(offer) > 0);

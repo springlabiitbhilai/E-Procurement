@@ -6,9 +6,18 @@ import {
   findProjectByCode,
   getAvailableFund,
   getProjectFunds,
-  deductOfferFund,
+  holdOfferFund,
+  settleOfferFund,
   returnOfferFund,
+  releaseFund,
 } from "../utils/recruitmentWorkflow.js";
+import {
+  offerFundPosition,
+  FUND_SETTLEMENT_STAGE,
+  DEDUCT_ACTION,
+  RETURN_ACTION,
+  REFUND_ACTION,
+} from "../utils/offerFunds.js";
 import {
   OFFER_STAGES as S,
   OFFER_TRANSITIONS,
@@ -64,6 +73,8 @@ export const getOfferRequests = async (req, res) => {
           approvedAmount:
             Number(getSignedPayload(recruitment || {}).requestedAmount) || 0,
           formHash: computeOfferFormHash(offer),
+          // money still blocked after the offer letters and what R&D can do
+          fundPosition: offerFundPosition(offer),
           // Phase 1 documents: Dean's prior approval and the advertisement
           deanPriorApprovalPath:
             recruitment?.finalApprovalLetterPath ||
@@ -223,24 +234,28 @@ export const offerAction = async (req, res) => {
       return sendError(res, 409, "This request was just updated by someone else. Refresh.");
     }
 
-    // ---------- Offer letters issued: move the money ----------
+    // ---------- Offer letters issued: keep the money blocked ----------
+    // Nothing goes back yet: the booking stays blocked until the candidates
+    // join and R&D releases the unused part (PUT /:id/release-fund).
     if (action === "OFFERS_ISSUED") {
       try {
         const project = await findProjectByCode(form.projectCode);
         if (!project) throw new Error("Project not found");
 
-        // Release the advertisement's booking only once
-        const released = await Recruitment.findOneAndUpdate(
+        // The advertisement's booking now belongs to these offers. Taking the
+        // flag (only once) stops it from being released twice.
+        const handedOver = await Recruitment.findOneAndUpdate(
           { _id: offer.recruitmentId, fundBlocked: true },
           { $set: { fundBlocked: false } },
         ).lean();
-        const booked = released ? phase1Booking(released) : 0;
+        const booked = handedOver ? phase1Booking(handedOver) : 0;
 
-        const ok = await deductOfferFund(project, form.fundHead, booked, total);
+        // Offers costing more than the booking: block the extra as well
+        const ok = await holdOfferFund(project, form.fundHead, booked, total);
 
         if (!ok) {
           // Put the booking back and the request back at R&D
-          if (released) {
+          if (handedOver) {
             await Recruitment.updateOne(
               { _id: offer.recruitmentId },
               { $set: { fundBlocked: true } },
@@ -249,8 +264,7 @@ export const offerAction = async (req, res) => {
           throw new Error("Insufficient fund in the head");
         }
 
-        updated.phase1Released = booked;
-        updated.fundDeducted = total;
+        updated.fundHeld = Math.max(booked, total);
         updated.candidateStatus = form.selectedCandidates.map(() => ({
           status: "OFFERED",
         }));
@@ -263,14 +277,22 @@ export const offerAction = async (req, res) => {
             $pull: { history: { at: historyEntry.at, action } },
           },
         );
-        return sendError(res, 400, fundError.message);
+        // only our own message is shown; anything else (database, network) stays in the log
+        console.error("Offer fund hold error:", fundError);
+        return sendError(
+          res,
+          400,
+          fundError.message === "Insufficient fund in the head"
+            ? fundError.message
+            : "Could not hold the fund. Please try again.",
+        );
       }
     }
 
     res.json({ success: true, message: "Action recorded", offerRequest: updated });
   } catch (error) {
     console.error("Offer action error:", error);
-    res.status(500).json({ success: false, message: error.message || "Server Error" });
+    res.status(500).json({ success: false, message: "Server Error" });
   }
 };
 
@@ -301,6 +323,18 @@ export const markJoining = async (req, res) => {
 
     if (!candidate || offer.candidateStatus?.[index]?.status !== "OFFERED") {
       return sendError(res, 400, "This candidate has already been marked");
+    }
+
+    // Money already deducted for this candidate cannot be "not joined" any more
+    if (
+      action === "NOT_JOINED" &&
+      (offer.fundLedger || []).some((e) => e.type === "DEDUCT" && e.candidateIndex === index)
+    ) {
+      return sendError(
+        res,
+        400,
+        "This candidate's amount has already been deducted, so they cannot be marked as not joined",
+      );
     }
 
     if (action === "JOINED" && !/^\d{4}-\d{2}-\d{2}$/.test(joinedOn)) {
@@ -336,7 +370,14 @@ export const markJoining = async (req, res) => {
 
     // Only if still "offered" (no double marking, no double refund)
     const updated = await OfferRequest.findOneAndUpdate(
-      { _id: id, [`candidateStatus.${index}.status`]: "OFFERED" },
+      {
+        _id: id,
+        [`candidateStatus.${index}.status`]: "OFFERED",
+        // same rule as above, checked atomically (a deduction at the same moment)
+        ...(action === "NOT_JOINED" && {
+          fundLedger: { $not: { $elemMatch: { type: "DEDUCT", candidateIndex: index } } },
+        }),
+      },
       {
         $set: { [`candidateStatus.${index}`]: marked },
         $push: {
@@ -360,7 +401,9 @@ export const markJoining = async (req, res) => {
       return sendError(res, 409, "This candidate has already been marked");
     }
 
-    if (action === "NOT_JOINED") {
+    // Older requests only: the amount went back as soon as a candidate did
+    // not join. Now it is part of the final release by R&D.
+    if (action === "NOT_JOINED" && offer.fundHeld == null) {
       await returnOfferFund(
         offer.signedPayload.projectCode,
         offer.signedPayload.fundHead,
@@ -371,7 +414,360 @@ export const markJoining = async (req, res) => {
     res.json({ success: true, message: "Joining status saved", offerRequest: updated });
   } catch (error) {
     console.error("Mark joining error:", error);
-    res.status(500).json({ success: false, message: error.message || "Server Error" });
+    res.status(500).json({ success: false, message: "Server Error" });
+  }
+};
+
+// ======================================
+// FUND SETTLEMENT AFTER THE OFFER LETTERS   (RND, Fund Release tab)
+// PUT /api/offers/:id/fund/deduct   body: { candidateIndex, amount, remarks, payload, signature }
+// PUT /api/offers/:id/fund/return   body: { amount, remarks, payload, signature }
+// PUT /api/offers/:id/fund/refund   body: { candidateIndex, amount, remarks, payload, signature }
+// Rules and amounts: utils/offerFunds.js. Each task is signed by R&D, kept in
+// fundLedger + history, and checked against the latest state atomically.
+// ======================================
+
+const formatRs = (n) => `Rs. ${Number(n || 0).toLocaleString("en-IN")}`;
+
+// Loads the request and makes sure its fund can still be settled
+// allowClosed: a refund (candidate left early) works after the blocked amount
+// is fully settled
+const loadForSettlement = async (id, { allowClosed = false } = {}) => {
+  if (!mongoose.isValidObjectId(id)) return { error: [404, "Request not found"] };
+
+  const offer = await OfferRequest.findById(id);
+
+  if (!offer || offer.stage !== S.COMPLETED) {
+    return { error: [400, "Offer letters have not been issued for this request"] };
+  }
+
+  const position = offerFundPosition(offer);
+
+  if (!position) {
+    return { error: [400, "This request was settled when the offer letters were issued"] };
+  }
+  if (position.closed && !allowClosed) {
+    return { error: [409, "The fund of this request is already fully settled. Refresh."] };
+  }
+
+  return { offer, position };
+};
+
+// Records one ledger entry, only if nobody changed the ledger meanwhile, then
+// moves the money on the project. Undoes the record if the money cannot move.
+const recordSettlement = async ({ offer, entry, historyEntry, moveMoney, extraFilter = {} }) => {
+  const ledgerSize = (offer.fundLedger || []).length;
+
+  const updated = await OfferRequest.findOneAndUpdate(
+    {
+      _id: offer._id,
+      $expr: { $eq: [{ $size: { $ifNull: ["$fundLedger", []] } }, ledgerSize] },
+      ...extraFilter,
+    },
+    { $push: { fundLedger: entry, history: historyEntry } },
+    { new: true },
+  );
+
+  if (!updated) {
+    return {
+      error: [409, "This request was just updated by someone else. Refresh and try again."],
+    };
+  }
+
+  const ok = await moveMoney();
+
+  if (!ok) {
+    await OfferRequest.updateOne(
+      { _id: offer._id },
+      {
+        $pull: {
+          fundLedger: { at: entry.at, type: entry.type },
+          history: { at: historyEntry.at, action: historyEntry.action },
+        },
+      },
+    );
+    return { error: [400, "Project not found. Nothing was moved."] };
+  }
+
+  return { updated };
+};
+
+const sendSettlementResult = (res, result, message) =>
+  result.error
+    ? sendError(res, ...result.error)
+    : res.json({
+        success: true,
+        message,
+        offerRequest: result.updated,
+        fundPosition: offerFundPosition(result.updated),
+      });
+
+// Task 1: deduct the amount a candidate who accepted the offer will use
+export const deductCandidateFund = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { candidateIndex, amount, remarks = "", payload, signature } = req.body;
+
+    const loaded = await loadForSettlement(id);
+    if (loaded.error) return sendError(res, ...loaded.error);
+    const { offer, position } = loaded;
+
+    const index = Number(candidateIndex);
+    const candidate = position.candidates[index];
+    const value = Number(amount);
+
+    if (!candidate) return sendError(res, 400, "Candidate not found");
+    if (candidate.status === "NOT_JOINED") {
+      return sendError(
+        res,
+        400,
+        `${candidate.name} did not join. Return their amount to the PI instead.`,
+      );
+    }
+    if (candidate.deducted !== null) {
+      return sendError(res, 409, `${candidate.name}'s amount has already been deducted. Refresh.`);
+    }
+    if (!Number.isInteger(value) || value <= 0) {
+      return sendError(res, 400, "Enter a whole amount greater than 0");
+    }
+    if (value > candidate.amount) {
+      return sendError(
+        res,
+        400,
+        `At most ${formatRs(candidate.amount)} can be deducted for ${candidate.name}`,
+      );
+    }
+    if (value > position.remaining) {
+      return sendError(res, 400, `Only ${formatRs(position.remaining)} is still blocked on this request`);
+    }
+
+    const check = await verifyOfferActionSignature({
+      userId: req.user.id,
+      payload,
+      signature,
+      offerRequestId: id,
+      stage: FUND_SETTLEMENT_STAGE,
+      action: DEDUCT_ACTION,
+      formHash: computeOfferFormHash(offer),
+    });
+    if (!check.ok) return sendError(res, check.status, check.message);
+
+    if (
+      payload.candidateIndex !== index ||
+      Number(payload.amount) !== value ||
+      String(payload.remarks || "") !== String(remarks)
+    ) {
+      return sendError(res, 400, "Signed amount does not match. Refresh and try again.");
+    }
+
+    const at = new Date();
+    const result = await recordSettlement({
+      offer,
+      entry: {
+        type: "DEDUCT",
+        amount: value,
+        candidateIndex: index,
+        remarks,
+        by: check.user.fullName,
+        userId: check.user._id,
+        at,
+      },
+      historyEntry: {
+        stage: FUND_SETTLEMENT_STAGE,
+        action: DEDUCT_ACTION,
+        role: "RND",
+        userId: check.user._id,
+        by: check.user.fullName,
+        remarks: `Deducted ${formatRs(value)} for ${candidate.name}${remarks ? ` (${remarks})` : ""}`,
+        signature,
+        payload,
+        at,
+      },
+      // the candidate must not have been marked "did not join" meanwhile
+      extraFilter: { [`candidateStatus.${index}.status`]: { $ne: "NOT_JOINED" } },
+      // blocked -> utilised
+      moveMoney: () =>
+        settleOfferFund(offer.signedPayload.projectCode, offer.signedPayload.fundHead, value, value),
+    });
+
+    sendSettlementResult(res, result, `${formatRs(value)} deducted for ${candidate.name}`);
+  } catch (error) {
+    console.error("Deduct candidate fund error:", error);
+    sendError(res, 500, "Server Error");
+  }
+};
+
+// Task 2: return money nobody needs back to the PI's project head
+export const returnFundToPI = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { amount, remarks = "", payload, signature } = req.body;
+
+    const loaded = await loadForSettlement(id);
+    if (loaded.error) return sendError(res, ...loaded.error);
+    const { offer, position } = loaded;
+
+    const value = Number(amount);
+
+    if (!Number.isInteger(value) || value <= 0) {
+      return sendError(res, 400, "Enter a whole amount greater than 0");
+    }
+    if (value > position.returnable) {
+      return sendError(
+        res,
+        400,
+        position.returnable > 0
+          ? `At most ${formatRs(position.returnable)} can be returned now. The rest is kept for candidates whose amount is not deducted yet.`
+          : "Nothing can be returned now: the blocked amount is kept for the candidates",
+      );
+    }
+
+    const check = await verifyOfferActionSignature({
+      userId: req.user.id,
+      payload,
+      signature,
+      offerRequestId: id,
+      stage: FUND_SETTLEMENT_STAGE,
+      action: RETURN_ACTION,
+      formHash: computeOfferFormHash(offer),
+    });
+    if (!check.ok) return sendError(res, check.status, check.message);
+
+    if (Number(payload.amount) !== value || String(payload.remarks || "") !== String(remarks)) {
+      return sendError(res, 400, "Signed amount does not match. Refresh and try again.");
+    }
+
+    const at = new Date();
+    const result = await recordSettlement({
+      offer,
+      entry: {
+        type: "RETURN",
+        amount: value,
+        remarks,
+        by: check.user.fullName,
+        userId: check.user._id,
+        at,
+      },
+      historyEntry: {
+        stage: FUND_SETTLEMENT_STAGE,
+        action: RETURN_ACTION,
+        role: "RND",
+        userId: check.user._id,
+        by: check.user.fullName,
+        remarks: `Returned ${formatRs(value)} to the PI's project${remarks ? ` (${remarks})` : ""}`,
+        signature,
+        payload,
+        at,
+      },
+      // blocked -> available on the head
+      moveMoney: () =>
+        releaseFund(offer.signedPayload.projectCode, offer.signedPayload.fundHead, value),
+    });
+
+    sendSettlementResult(
+      res,
+      result,
+      `${formatRs(value)} returned to ${offer.signedPayload.projectCode} (${offer.signedPayload.fundHead})`,
+    );
+  } catch (error) {
+    console.error("Return fund to PI error:", error);
+    sendError(res, 500, "Server Error");
+  }
+};
+
+// Task 3: a deducted candidate left early (resigned / contract ended sooner).
+// The part they did not use goes back to the PI's head: utilised -> available.
+// Works on settled requests too (it does not touch the blocked amount).
+export const refundCandidateFund = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { candidateIndex, amount, remarks = "", payload, signature } = req.body;
+
+    const loaded = await loadForSettlement(id, { allowClosed: true });
+    if (loaded.error) return sendError(res, ...loaded.error);
+    const { offer, position } = loaded;
+
+    const index = Number(candidateIndex);
+    const candidate = position.candidates[index];
+    const value = Number(amount);
+
+    if (!candidate) return sendError(res, 400, "Candidate not found");
+    if (candidate.deducted === null) {
+      return sendError(
+        res,
+        400,
+        `Nothing was deducted for ${candidate.name} yet. Deduct only what they used, then return the rest.`,
+      );
+    }
+    if (candidate.refunded !== null) {
+      return sendError(res, 409, `${candidate.name}'s unused amount has already been refunded. Refresh.`);
+    }
+    if (!Number.isInteger(value) || value <= 0) {
+      return sendError(res, 400, "Enter a whole amount greater than 0");
+    }
+    if (value > candidate.deducted) {
+      return sendError(
+        res,
+        400,
+        `At most ${formatRs(candidate.deducted)} (what was deducted for ${candidate.name}) can be refunded`,
+      );
+    }
+
+    const check = await verifyOfferActionSignature({
+      userId: req.user.id,
+      payload,
+      signature,
+      offerRequestId: id,
+      stage: FUND_SETTLEMENT_STAGE,
+      action: REFUND_ACTION,
+      formHash: computeOfferFormHash(offer),
+    });
+    if (!check.ok) return sendError(res, check.status, check.message);
+
+    if (
+      payload.candidateIndex !== index ||
+      Number(payload.amount) !== value ||
+      String(payload.remarks || "") !== String(remarks)
+    ) {
+      return sendError(res, 400, "Signed amount does not match. Refresh and try again.");
+    }
+
+    const at = new Date();
+    const result = await recordSettlement({
+      offer,
+      entry: {
+        type: "REFUND",
+        amount: value,
+        candidateIndex: index,
+        remarks,
+        by: check.user.fullName,
+        userId: check.user._id,
+        at,
+      },
+      historyEntry: {
+        stage: FUND_SETTLEMENT_STAGE,
+        action: REFUND_ACTION,
+        role: "RND",
+        userId: check.user._id,
+        by: check.user.fullName,
+        remarks: `${candidate.name} left early: refunded ${formatRs(value)} to the PI's project${remarks ? ` (${remarks})` : ""}`,
+        signature,
+        payload,
+        at,
+      },
+      // utilised -> available on the head
+      moveMoney: () =>
+        returnOfferFund(offer.signedPayload.projectCode, offer.signedPayload.fundHead, value),
+    });
+
+    sendSettlementResult(
+      res,
+      result,
+      `${formatRs(value)} of ${candidate.name}'s amount refunded to ${offer.signedPayload.projectCode}`,
+    );
+  } catch (error) {
+    console.error("Refund candidate fund error:", error);
+    sendError(res, 500, "Server Error");
   }
 };
 

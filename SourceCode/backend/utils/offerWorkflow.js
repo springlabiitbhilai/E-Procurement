@@ -1,6 +1,6 @@
-import crypto from "crypto";
 import User from "../models/user.js";
 import { computeFormHash } from "./recruitmentWorkflow.js";
+import { verifySignature } from "./signature.js";
 
 // ======================================
 // OFFER LETTER WORKFLOW (PHASE 2)
@@ -66,17 +66,6 @@ export const getOfferDeanDecision = (offer) =>
 // Same hash as phase 1: SHA-256 of the PI's signed payload (sorted keys)
 export const computeOfferFormHash = (offer) => computeFormHash(offer);
 
-const verifyRsa = (publicKey, data, signature) => {
-  try {
-    const verify = crypto.createVerify("RSA-SHA256");
-    verify.update(data);
-    verify.end();
-    return verify.verify(publicKey, Buffer.from(signature, "base64"));
-  } catch {
-    return false;
-  }
-};
-
 // Verifies an action signed with the acting user's private key and makes
 // sure the signed payload belongs to this request, stage, action and form.
 // The stage is part of the payload, so a signature cannot be reused at
@@ -116,7 +105,7 @@ export const verifyOfferActionSignature = async ({
     return { ok: false, status: 404, message: "Public key not found" };
   }
 
-  if (!verifyRsa(user.publicKey, JSON.stringify(payload), signature)) {
+  if (!verifySignature(user.publicKey, payload, signature)) {
     return {
       ok: false,
       status: 401,
@@ -166,7 +155,7 @@ export const verifyOfferHistoryEntry = async (offer, entry) => {
     return result("invalid", "Signer role does not match");
   }
 
-  if (!verifyRsa(user.publicKey, JSON.stringify(payload), signature)) {
+  if (!verifySignature(user.publicKey, payload, signature)) {
     return result("invalid", "Signature verification failed");
   }
 

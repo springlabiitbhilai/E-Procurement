@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import CryptoJS from "crypto-js";
 import { axiosInstance } from "../../config/api";
 import {
   TextField,
@@ -70,13 +69,11 @@ export default function LoginPage() {
     try {
       setLoading(true);
 
-      // The password is hashed in the browser before it is sent
-      const hashedPassword = CryptoJS.SHA256(form.password).toString();
-
+      // The password goes over HTTPS as typed; the server hashes it with
+      // bcrypt. (A hash made in the browser would itself be the password.)
       const res = await axiosInstance.post(`/api/login`, {
         ...form,
         email: form.email.trim(),
-        password: hashedPassword,
       });
 
       const { token, user } = res.data;

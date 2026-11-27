@@ -77,8 +77,8 @@ export default function ProjectRegistrationStatus() {
   };
 
   return (
-    <div className="min-h-screen bg-[#d6e3da] p-6">
-      <BackButton/>
+    <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6 md:p-8">
+      <BackButton />
       <h2 className="text-4xl font-bold text-gray-900 mb-8">
         My Project Registrations
       </h2>
@@ -222,10 +222,10 @@ export default function ProjectRegistrationStatus() {
                   <a
                     href={project.piSubmission.attachmentUrl}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="text-blue-600 hover:underline"
                   >
-                    Submitted PDF
+                    Submitted Sanction Order
                   </a>
                 )}
               </div>

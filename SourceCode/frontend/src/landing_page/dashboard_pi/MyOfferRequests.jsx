@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { axiosInstance } from "../../config/api";
 import BackButton from "../../components/BackButton";
+import { holdsFund } from "../../utils/offerWorkflow";
+import OfferFundSummary from "../../components/OfferFundSummary";
 
 // PI view of offer letter requests (phase 2):
 // PI -> DRRD -> R&D -> DRRD -> DORD -> DRRD -> R&D (offer letters issued)
@@ -254,8 +256,18 @@ export default function MyOfferRequests() {
                 <span className="font-semibold">Total amount:</span>{" "}
                 {formatAmount(request.totalAmount)}
                 {request.status === "Completed" &&
-                  ` · deducted from "${form.fundHead}"`}
+                  !holdsFund(request) &&
+                  " · deducted from the project fund"}
               </p>
+
+              {/* Fund blocked after the offer letters: R&D deducts what the
+                  candidates use and returns the rest to the project */}
+              {holdsFund(request) && (
+                <OfferFundSummary
+                  position={request.fundPosition}
+                  note="R&D deducts what each candidate uses and returns the rest to your project fund."
+                />
+              )}
 
               {/* R&D fund check */}
               {request.fundCheck && (
@@ -290,7 +302,7 @@ export default function MyOfferRequests() {
                   <a
                     href={request.momPath}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="text-blue-600 hover:underline"
                   >
                     Signed MoM
@@ -300,7 +312,7 @@ export default function MyOfferRequests() {
                   <a
                     href={request.requestLetterPath}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="text-blue-600 hover:underline"
                   >
                     Request Letter

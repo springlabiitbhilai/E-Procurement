@@ -3,6 +3,24 @@ import { useParams } from "react-router-dom";
 import ManpowerHiringForm from "./process_forms/ManpowerHiringForms";
 import BackButton from "../components/BackButton";
 import { axiosInstance } from "../config/api";
+import DecisionModal from "../components/DecisionModel";
+import {
+  NON_DEBITABLE_HEADS,
+  getHeadBalances,
+  signHeadTransfer,
+} from "../utils/fundTransfer";
+import {
+  inputClass,
+  chipClass,
+  warnBoxClass,
+  errorBoxClass,
+  successBoxClass,
+  Section,
+  Label,
+  InfoGrid,
+  FormPage,
+  FormHeader,
+} from "../components/form";
 
 // process option
 const processOptions = [
@@ -17,6 +35,8 @@ const processOptions = [
   {
     label: "Project Staff recruitment (Man power Hiring)",
     value: "manpower_hiring",
+    // Only processes with `available: true` have a working form so far
+    available: true,
   },
   { label: "Chair Person", value: "chair_person" },
   { label: "Event Budget Approval", value: "event_budget" },
@@ -45,6 +65,11 @@ export default function FundBookingPage() {
 
   // R&D signature check: checking | valid | invalid
   const [rndCheck, setRndCheck] = useState("checking");
+
+  // Head-wise transfer form
+  const [transfer, setTransfer] = useState({ from: "", to: "", amount: "" });
+  const [signingTransfer, setSigningTransfer] = useState(false);
+  const [transferring, setTransferring] = useState(false);
 
   const fetchProject = async () => {
     try {
@@ -87,32 +112,81 @@ export default function FundBookingPage() {
     verify();
   }, [projectData, id]);
 
-  if (loading) return <p className="p-10 text-gray-700">Loading...</p>;
-  if (!projectData)
-    return <p className="p-10 text-gray-700">No project found</p>;
+  if (loading || !projectData)
+    return (
+      <FormPage>
+        <BackButton />
+        <p className="text-gray-700">
+          {loading ? "Loading..." : "No project found"}
+        </p>
+      </FormPage>
+    );
 
   const signedPayload = projectData.piSubmission?.signedPayload || {};
-  // Sanctioned amount per head (signed by the PI) minus what is blocked by
-  // approved recruitment requests = amount still available
-  const blockedFunds = projectData.blockedFunds || {};
+  // Amount still available per head: signed by the PI + head-wise
+  // transfers - blocked by approved requests - utilised (same as server)
+  const headBalances = getHeadBalances(projectData);
   const divisionHeads = Object.fromEntries(
-    Object.entries(signedPayload.divisionHeads || {}).map(([head, amount]) => [
-      head,
-      (Number(amount) || 0) - (Number(blockedFunds[head]) || 0),
-    ]),
+    Object.entries(headBalances).map(([head, b]) => [head, b.available]),
   );
+
+  // ---------- Head-wise transfer ----------
+  const transferAmount = Number(transfer.amount) || 0;
+  const fromAvailable = divisionHeads[transfer.from] ?? 0;
+  const transferError =
+    !transfer.from || !transfer.to || !transfer.amount
+      ? ""
+      : transfer.from === transfer.to
+        ? "Choose two different heads"
+        : transferAmount <= 0
+          ? "Enter an amount greater than 0"
+          : transferAmount > fromAvailable
+            ? `Only ₹${fmt(fromAvailable)} is free in "${transfer.from}"`
+            : "";
+  const canTransfer =
+    Boolean(transfer.from && transfer.to) && transferAmount > 0 && !transferError;
+
+  const submitTransfer = async ({ privateKeyFile, reason }) => {
+    try {
+      setTransferring(true);
+
+      const { payload, signature } = await signHeadTransfer({
+        privateKeyFile,
+        projectId: projectData._id,
+        fromHead: transfer.from,
+        toHead: transfer.to,
+        amount: transferAmount,
+        reason,
+      });
+
+      const res = await axiosInstance.post(`/api/projects/${id}/transfer`, {
+        payload,
+        signature,
+      });
+
+      alert(`✅ ${res.data.message}`);
+      setSigningTransfer(false);
+      setTransfer({ from: "", to: "", amount: "" });
+      fetchProject();
+    } catch (err) {
+      console.error(err);
+      alert(err.response?.data?.message || err.message || "Transfer failed");
+    } finally {
+      setTransferring(false);
+    }
+  };
+
+  const transferHistory = [...(projectData.fundTransfers || [])].reverse();
   const status = projectData.piSubmission?.status;
   const projectCode = projectData.rndDecision?.signedPayload?.projectCode;
 
   // Fund booking is only possible for approved projects
   if (status !== "APPROVED") {
     return (
-      <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6 md:p-8">
-        <div className="flex justify-end mb-4">
-          <BackButton />
-        </div>
-        <div className="bg-white p-8 rounded-2xl shadow-lg text-center">
-          <h2 className="text-xl font-bold text-gray-800 mb-2">
+      <FormPage>
+        <BackButton />
+        <div className="bg-white rounded-2xl border border-[#124559] border-t-[6px] shadow-sm p-8 text-center">
+          <h2 className="text-xl sm:text-2xl font-bold text-[#01161e] mb-2">
             Fund booking not available
           </h2>
           <p className="text-gray-600">
@@ -121,30 +195,38 @@ export default function FundBookingPage() {
               : "This project is still waiting for R&D approval."}
           </p>
         </div>
-      </div>
+      </FormPage>
     );
   }
 
   const rndVerified = rndCheck === "valid";
 
   return (
-    <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6 md:p-8">
+    <FormPage>
       <BackButton />
+      <FormHeader
+        title="Complete the Processes"
+        description="Pick a fund head and a process, then fill the process details."
+        steps={[
+          ["Select Fund Head", "Amount still available"],
+          ["Select Process", "What the fund is for"],
+          ["Fill the details", "Submit the process form"],
+        ]}
+      />
 
-      <div className="bg-white p-4 sm:p-6 md:p-8 rounded-2xl shadow-lg mt-2">
-        {/* HEADER */}
-        <h2 className="text-lg sm:text-xl md:text-2xl font-bold mb-4 text-gray-800">
-          Complete the Processes
-        </h2>
-
+      {/* PROJECT */}
+      <Section
+        title="Project Details"
+        description="Approved by R&D"
+      >
         {/* R&D signature status */}
         <div
-          className={`mb-6 p-3 rounded-lg border font-semibold ${
+          className={`mb-5 font-semibold ${
             rndCheck === "valid"
-              ? "bg-green-50 border-green-300 text-green-700"
+              ? successBoxClass
               : rndCheck === "checking"
-                ? "bg-gray-100 border-gray-300 text-gray-600"
-                : "bg-red-50 border-red-300 text-red-700"
+                ? "rounded-xl border border-gray-200 bg-gray-50 p-3 sm:p-4 text-sm text-gray-600"
+                : errorBoxClass
           }`}
         >
           {rndCheck === "valid" &&
@@ -154,91 +236,232 @@ export default function FundBookingPage() {
             "✖ R&D signature verification FAILED. Fund booking is disabled."}
         </div>
 
-        {/* Project Code */}
-        <p className="mb-4 text-gray-600">
-          <span className="font-semibold">Project Code:</span>{" "}
-          {projectCode || "Not assigned"}
-        </p>
+        <InfoGrid
+          items={[
+            ["Project Code", projectCode || "Not assigned"],
+            ["Project Title", signedPayload.title, "sm:col-span-2"],
+          ]}
+        />
+      </Section>
 
-        {/* Project title */}
-        <p className="mb-6 text-gray-600">
-          <span className="font-semibold">Project Title:</span>{" "}
-          {signedPayload.title}
-        </p>
+      {/* HEAD-WISE TRANSFER */}
+      <Section
+        title="Transfer Between Heads"
+        description="Move free balance from one head to another. Manpower and Equipment can receive money but cannot give it."
+      >
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <Label htmlFor="tr-from">From Head</Label>
+            <select
+              id="tr-from"
+              value={transfer.from}
+              onChange={(e) => setTransfer({ ...transfer, from: e.target.value })}
+              disabled={!rndVerified}
+              className={`${inputClass(false)} disabled:bg-gray-100 disabled:cursor-not-allowed`}
+            >
+              <option value="">Select Head</option>
+              {Object.entries(divisionHeads).map(([key, value]) => {
+                const locked = NON_DEBITABLE_HEADS.includes(key);
+                return (
+                  <option key={key} value={key} disabled={locked}>
+                    {key} ( ₹{fmt(value)} ){locked ? " — cannot give" : ""}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
 
-        {/* Select Head */}
-        <div className="mb-6">
-          <label className="block text-gray-600 mb-1">Select Fund Head</label>
+          <div>
+            <Label htmlFor="tr-to">To Head</Label>
+            <select
+              id="tr-to"
+              value={transfer.to}
+              onChange={(e) => setTransfer({ ...transfer, to: e.target.value })}
+              disabled={!rndVerified}
+              className={`${inputClass(false)} disabled:bg-gray-100 disabled:cursor-not-allowed`}
+            >
+              <option value="">Select Head</option>
+              {Object.entries(divisionHeads)
+                .filter(([key]) => key !== transfer.from)
+                .map(([key, value]) => (
+                  <option key={key} value={key}>
+                    {key} ( ₹{fmt(value)} )
+                  </option>
+                ))}
+            </select>
+          </div>
 
-          <select
-            value={selectedHead}
-            onChange={(e) => setSelectedHead(e.target.value)}
-            disabled={!rndVerified}
-            className="w-full border rounded-lg px-4 py-2 disabled:bg-gray-100 disabled:cursor-not-allowed"
-          >
-            <option value="">Select Head</option>
-
-            {Object.entries(divisionHeads).map(([key, value]) => (
-              <option key={key} value={key}>
-                {key} ( ₹{fmt(value)} )
-              </option>
-            ))}
-          </select>
-
-          {selectedHead && (
-            <p className="mt-2 text-sm text-gray-600">
-              Available Fund: ₹{fmt(divisionHeads[selectedHead])}
-            </p>
-          )}
-        </div>
-
-        {/* Select Process */}
-        <div className="mb-6">
-          <label className="block text-gray-600 mb-1">Select Process</label>
-
-          <select
-            value={process}
-            onChange={(e) => setProcess(e.target.value)}
-            disabled={!rndVerified}
-            className="w-full border rounded-lg px-4 py-2 disabled:bg-gray-100 disabled:cursor-not-allowed"
-          >
-            <option value="">Select Process</option>
-            {processOptions.map((p) => (
-              <option key={p.value} value={p.value}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* MANPOWER FORM */}
-        {rndVerified && process === "manpower_hiring" && selectedHead && (
-          <div className="border-t pt-6 mt-6">
-            <h3 className="text-lg font-semibold mb-4">
-              Manpower Hiring Details
-            </h3>
-
-            <ManpowerHiringForm
-              projectData={projectData}
-              process={process}
-              selectedHead={selectedHead}
-              selectedHeadAmount={divisionHeads[selectedHead]}
-              refreshProject={fetchProject}
+          <div>
+            <Label htmlFor="tr-amount">Amount (₹)</Label>
+            <input
+              id="tr-amount"
+              type="number"
+              min="1"
+              value={transfer.amount}
+              onChange={(e) => setTransfer({ ...transfer, amount: e.target.value })}
+              disabled={!rndVerified}
+              className={`${inputClass(Boolean(transferError))} disabled:bg-gray-100 disabled:cursor-not-allowed`}
             />
           </div>
+        </div>
+
+        {transferError && (
+          <p className={`${errorBoxClass} mt-4`}>{transferError}</p>
         )}
 
-        {rndVerified && process === "manpower_hiring" && !selectedHead && (
-          <p className="text-sm text-amber-700">
-            Please select a fund head to continue.
+        {canTransfer && (
+          <p className="mt-4 text-sm text-gray-600">
+            After transfer: <b>{transfer.from}</b> ₹
+            {fmt(fromAvailable - transferAmount)} · <b>{transfer.to}</b> ₹
+            {fmt((divisionHeads[transfer.to] || 0) + transferAmount)}
           </p>
         )}
 
-        {/* OTHER PROCESSES */}
-        {rndVerified && process && process !== "manpower_hiring" && (
-          <div className="flex items-center justify-center py-10 px-4">
-            <div className="bg-gray-50 border rounded-2xl p-10 text-center max-w-md w-full">
-              <h1 className="text-3xl font-bold text-blue-700 mb-4">
+        <button
+          type="button"
+          disabled={!rndVerified || !canTransfer}
+          onClick={() => setSigningTransfer(true)}
+          className="mt-4 rounded-xl bg-[#124559] px-5 py-2.5 font-semibold text-white hover:bg-[#01161e] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Transfer
+        </button>
+
+        {transferHistory.length > 0 && (
+          <div className="mt-6">
+            <p className="font-semibold text-gray-700 mb-2">Previous Transfers</p>
+            <ul className="space-y-1 text-sm">
+              {transferHistory.map((t, i) => (
+                <li key={i} className="rounded-lg bg-gray-50 px-3 py-2 text-gray-700">
+                  ₹{fmt(t.amount)} from <b>{t.fromHead}</b> to <b>{t.toHead}</b>
+                  {t.at && ` on ${new Date(t.at).toLocaleDateString()}`}
+                  {t.reason && <span className="text-gray-500"> — {t.reason}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </Section>
+
+      <DecisionModal
+        open={signingTransfer}
+        type="approve"
+        title="Sign Head Transfer"
+        description={`₹${fmt(transferAmount)} will move from "${transfer.from}" to "${transfer.to}" immediately.`}
+        confirmLabel="Sign & Transfer"
+        showReason
+        requireReason={false}
+        reasonLabel="Reason (optional)"
+        submitting={transferring}
+        onClose={() => setSigningTransfer(false)}
+        onConfirm={submitTransfer}
+      />
+
+      {/* HEAD + PROCESS */}
+      <Section
+        title="Fund Head & Process"
+        description="Choose where the money comes from and what it is for"
+      >
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Select Head */}
+          <div>
+            <Label htmlFor="fb-head">Select Fund Head</Label>
+
+            <select
+              id="fb-head"
+              value={selectedHead}
+              onChange={(e) => setSelectedHead(e.target.value)}
+              disabled={!rndVerified}
+              className={`${inputClass(false)} disabled:bg-gray-100 disabled:cursor-not-allowed`}
+            >
+              <option value="">Select Head</option>
+
+              {Object.entries(divisionHeads).map(([key, value]) => (
+                <option key={key} value={key}>
+                  {key} ( ₹{fmt(value)} )
+                </option>
+              ))}
+            </select>
+
+            {selectedHead && (
+              <p className="mt-2">
+                <span className={chipClass}>
+                  Available Fund: ₹{fmt(divisionHeads[selectedHead])}
+                </span>
+              </p>
+            )}
+          </div>
+
+          {/* Select Process */}
+          <div>
+            <Label htmlFor="fb-process">Select Process</Label>
+
+            <select
+              id="fb-process"
+              value={process}
+              onChange={(e) => setProcess(e.target.value)}
+              disabled={!rndVerified}
+              className={`${inputClass(false)} disabled:bg-gray-100 disabled:cursor-not-allowed`}
+            >
+              <option value="">Select Process</option>
+              <optgroup label="✅ Available now">
+                {processOptions
+                  .filter((p) => p.available)
+                  .map((p) => (
+                    <option key={p.value} value={p.value}>
+                      ✓ {p.label}
+                    </option>
+                  ))}
+              </optgroup>
+              <optgroup label="🚧 Coming soon">
+                {processOptions
+                  .filter((p) => !p.available)
+                  .map((p) => (
+                    <option key={p.value} value={p.value} disabled>
+                      {p.label} (coming soon)
+                    </option>
+                  ))}
+              </optgroup>
+            </select>
+
+            {/* Make it obvious which process works today */}
+            <p className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-500">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-green-50 border border-green-300 px-3 py-1 font-semibold text-green-800">
+                <span className="h-2 w-2 rounded-full bg-green-600" />
+                Available now:{" "}
+                {processOptions
+                  .filter((p) => p.available)
+                  .map((p) => p.label)
+                  .join(", ")}
+              </span>
+              <span>Other processes are coming soon.</span>
+            </p>
+          </div>
+        </div>
+
+        {rndVerified && process === "manpower_hiring" && !selectedHead && (
+          <p className={`${warnBoxClass} mt-4`}>
+            Please select a fund head to continue.
+          </p>
+        )}
+      </Section>
+
+      {/* MANPOWER FORM */}
+      {rndVerified && process === "manpower_hiring" && selectedHead && (
+        <ManpowerHiringForm
+          projectData={projectData}
+          process={process}
+          selectedHead={selectedHead}
+          selectedHeadAmount={divisionHeads[selectedHead]}
+          refreshProject={fetchProject}
+        />
+      )}
+
+      {/* OTHER PROCESSES */}
+      {rndVerified && process && process !== "manpower_hiring" && (
+        <Section>
+          <div className="flex items-center justify-center py-6 px-4">
+            <div className="rounded-2xl border border-[#aec3b0] bg-[#eef4f1] p-10 text-center max-w-md w-full">
+              <h1 className="text-3xl font-bold text-[#124559] mb-4">
                 🚧 Coming Soon
               </h1>
 
@@ -249,8 +472,8 @@ export default function FundBookingPage() {
               <p className="text-gray-500 mt-2">Please check back later.</p>
             </div>
           </div>
-        )}
-      </div>
-    </div>
+        </Section>
+      )}
+    </FormPage>
   );
 }

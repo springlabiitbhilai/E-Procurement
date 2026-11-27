@@ -1,6 +1,10 @@
 import crypto from "crypto";
 import ProjectRegistration from "../models/projectRegistrationModel.js";
 import User from "../models/user.js";
+import { canonicalize, verifySignature } from "./signature.js";
+import { FUND_HEADS } from "../validators/common.js";
+
+export { canonicalize };
 
 // ======================================
 // RECRUITMENT WORKFLOW
@@ -58,19 +62,6 @@ export const getDeanDecision = (recruitment) =>
 // (same as canonicalPayload on the frontend).
 // ======================================
 
-export const canonicalize = (value) => {
-  if (value === null || typeof value !== "object") return value;
-
-  if (Array.isArray(value)) return value.map(canonicalize);
-
-  return Object.keys(value)
-    .sort()
-    .reduce((result, key) => {
-      result[key] = canonicalize(value[key]);
-      return result;
-    }, {});
-};
-
 export const computeFormHash = (recruitment) =>
   crypto
     .createHash("sha256")
@@ -80,20 +71,6 @@ export const computeFormHash = (recruitment) =>
 // ======================================
 // SIGNATURE
 // ======================================
-
-const verifyRsa = (publicKey, data, signature) => {
-  try {
-    const verify = crypto.createVerify("RSA-SHA256");
-
-    verify.update(data);
-
-    verify.end();
-
-    return verify.verify(publicKey, Buffer.from(signature, "base64"));
-  } catch {
-    return false;
-  }
-};
 
 // Verifies an action signed with the acting user's private key and
 // makes sure the signed payload belongs to this request, action and form
@@ -131,7 +108,7 @@ export const verifyActionSignature = async ({
     return { ok: false, status: 404, message: "Public key not found" };
   }
 
-  if (!verifyRsa(user.publicKey, JSON.stringify(payload), signature)) {
+  if (!verifySignature(user.publicKey, payload, signature)) {
     return {
       ok: false,
       status: 401,
@@ -211,7 +188,7 @@ export const verifyHistoryEntry = async (recruitment, entry) => {
     return result("invalid", "Signer role does not match", { legacy });
   }
 
-  if (!verifyRsa(user.publicKey, JSON.stringify(payload), signature)) {
+  if (!verifySignature(user.publicKey, payload, signature)) {
     return result("invalid", "Signature verification failed", { legacy });
   }
 
@@ -278,35 +255,72 @@ export const checkPreviousSignatures = async (recruitment, action) => {
 // PROJECT FUNDS
 // ======================================
 
-// Project code is assigned by R&D on approval
+// Project code is assigned by R&D on approval.
+// .exec() returns a real Promise: a Mongoose Query can only run once, and
+// getAllRecruitments caches this result and awaits it for several requests
+// of the same project ("Query was already executed" otherwise).
 export const findProjectByCode = (projectCode) =>
   ProjectRegistration.findOne({
     "rndDecision.signedPayload.projectCode": projectCode,
-  }).lean();
+  })
+    .lean()
+    .exec();
 
 // Division heads as the PI signed them. This object is part of the PI's
 // signed payload and must NEVER be modified, otherwise the PI digital
 // signature stops verifying. (Older registrations keep them on piSubmission.)
-const sanctionedHeads = (project) =>
+const signedHeads = (project) =>
   project?.piSubmission?.signedPayload?.divisionHeads ||
   // project?.piSubmission?.divisionHeads ||
   {};
 
+// Heads the PI may move money OUT of. Manpower and Equipment can only
+// receive a transfer, never give one.
+export const NON_DEBITABLE_HEADS = ["Manpower (including Interns)", "Equipment"];
+
+// Sanctioned amount per head after head-wise transfers:
+//   signed amount + project.transferredFunds[head]
+// transferredFunds is the net moved in (+) or out (-) of each head. It is
+// kept outside the signed payload, like blockedFunds, so the PI's signature
+// keeps verifying.
+export const sanctionedHeads = (project) => {
+  const signed = signedHeads(project);
+  const moved = project?.transferredFunds || {};
+
+  return Object.fromEntries(
+    Object.entries(signed).map(([head, amount]) => [
+      head,
+      (Number(amount) || 0) + (Number(moved[head]) || 0),
+    ]),
+  );
+};
+
 // Amounts are tracked separately from the signed payload:
 //   project.blockedFunds[fundHead]   booked by approved advertisements (phase 1)
-//   project.utilisedFunds[fundHead]  deducted when offer letters are issued
-//                                    (phase 2); given back if a candidate
-//                                    does not join
-// Available fund = sanctioned - booked - utilised.
+//   project.utilisedFunds[fundHead]  joined candidates' amount, moved from
+//                                    blocked when R&D releases the fund after
+//                                    joining (phase 2)
+//   project.transferredFunds[fundHead] net head-wise transfers (+ in, - out)
+// Available fund = signed + transferred - booked - utilised.
 export const getAvailableFund = (project, fundHead) =>
   (Number(sanctionedHeads(project)[fundHead]) || 0) -
   (Number(project?.blockedFunds?.[fundHead]) || 0) -
   (Number(project?.utilisedFunds?.[fundHead]) || 0);
 
-// booked + utilised + amount <= sanctioned, evaluated inside MongoDB so the
-// check and the update happen atomically. $getField reads head names with
-// spaces or slashes ("Consumables/Contingency/Travel").
-const fitsInHead = (fundHead, amount, sanctioned) => {
+// A fund head becomes part of a MongoDB field path ("blockedFunds.<head>") and
+// of a $getField, so only the five known heads are ever accepted
+const assertFundHead = (fundHead) => {
+  if (!FUND_HEADS.includes(fundHead)) {
+    throw new Error(`Unknown fund head: ${String(fundHead).slice(0, 60)}`);
+  }
+};
+
+// booked + utilised + amount <= signed + transferred, evaluated inside
+// MongoDB so the check and the update happen atomically (a transfer and a
+// booking at the same moment cannot both spend the same money). $getField
+// reads head names with spaces or slashes ("Consumables/Contingency/Travel").
+// `signed` is the PI-signed amount of the head (never changes).
+const fitsInHead = (fundHead, amount, signed) => {
   const current = (field) => ({
     $ifNull: [
       { $getField: { field: fundHead, input: { $ifNull: [`$${field}`, {}] } } },
@@ -318,7 +332,7 @@ const fitsInHead = (fundHead, amount, sanctioned) => {
     $expr: {
       $lte: [
         { $add: [current("blockedFunds"), current("utilisedFunds"), amount] },
-        sanctioned,
+        { $add: [signed, current("transferredFunds")] },
       ],
     },
   };
@@ -327,35 +341,57 @@ const fitsInHead = (fundHead, amount, sanctioned) => {
 // Atomically blocks the amount only if the head still has enough.
 // Path is written directly because the field is outside the schema keys.
 export const blockFund = async (project, fundHead, amount) => {
-  const sanctioned = Number(sanctionedHeads(project)[fundHead]) || 0;
+  assertFundHead(fundHead);
+  if (!Object.hasOwn(signedHeads(project), fundHead)) return false;
 
-  if (!(amount >= 0) || amount > sanctioned) return false;
+  const signed = Number(signedHeads(project)[fundHead]) || 0;
+
+  if (!(amount >= 0)) return false;
 
   const result = await ProjectRegistration.collection.updateOne(
-    { _id: project._id, ...fitsInHead(fundHead, amount, sanctioned) },
+    { _id: project._id, ...fitsInHead(fundHead, amount, signed) },
     { $inc: { [`blockedFunds.${fundHead}`]: amount } },
   );
 
   return result.modifiedCount === 1;
 };
 
-// Phase 2: offer letters issued. The advertisement's booking (if still
-// held) is released and the actual amount is deducted, in one atomic update.
-// Without a booking the actual amount must fit in the head.
-export const deductOfferFund = async (project, fundHead, bookedAmount, amount) => {
-  const sanctioned = Number(sanctionedHeads(project)[fundHead]) || 0;
+// Phase 2: offer letters issued. The advertisement's booking stays blocked
+// until the candidates have joined (R&D releases the unused part later, see
+// settleOfferFund). If the offers cost more than the booking, only the extra
+// is blocked now, atomically and only if the head still has it.
+export const holdOfferFund = async (project, fundHead, bookedAmount, amount) => {
+  assertFundHead(fundHead);
+  const signed = Number(signedHeads(project)[fundHead]) || 0;
 
   if (!(amount >= 0)) return false;
 
+  const extra = Math.max(0, amount - bookedAmount);
+  if (extra === 0) return true;
+
   const result = await ProjectRegistration.collection.updateOne(
-    {
-      _id: project._id,
-      ...fitsInHead(fundHead, amount - bookedAmount, sanctioned),
-    },
+    { _id: project._id, ...fitsInHead(fundHead, extra, signed) },
+    { $inc: { [`blockedFunds.${fundHead}`]: extra } },
+  );
+
+  return result.modifiedCount === 1;
+};
+
+// Phase 2, after joining: R&D releases what was held for the offers. The
+// joined candidates' amount becomes utilised; the rest (unused + candidates
+// who did not join) goes back to the head, i.e. to the PI.
+export const settleOfferFund = async (projectCode, fundHead, heldAmount, joinedAmount) => {
+  assertFundHead(fundHead);
+  const project = await findProjectByCode(projectCode);
+
+  if (!project) return false;
+
+  const result = await ProjectRegistration.collection.updateOne(
+    { _id: project._id },
     {
       $inc: {
-        [`blockedFunds.${fundHead}`]: -bookedAmount,
-        [`utilisedFunds.${fundHead}`]: amount,
+        [`blockedFunds.${fundHead}`]: -heldAmount,
+        [`utilisedFunds.${fundHead}`]: joinedAmount,
       },
     },
   );
@@ -364,14 +400,14 @@ export const deductOfferFund = async (project, fundHead, bookedAmount, amount) =
 };
 
 // Fund position of a project for the dashboard cards: total received,
-// sanctioned amount per head (as the PI signed it), amount booked and
-// amount utilised per head. Read only.
+// sanctioned amount per head (as the PI signed it; head-wise transfers are
+// shown to the PI only), amount booked and amount utilised per head.
 export const getProjectFunds = (project) =>
   project
     ? {
         totalFundReceived:
           Number(project.piSubmission?.signedPayload?.totalFundReceived) || 0,
-        divisionHeads: sanctionedHeads(project),
+        divisionHeads: signedHeads(project),
         blockedFunds: project.blockedFunds || {},
         utilisedFunds: project.utilisedFunds || {},
       }
@@ -379,6 +415,7 @@ export const getProjectFunds = (project) =>
 
 // Phase 2: a candidate did not join, their amount goes back to the head
 export const returnOfferFund = async (projectCode, fundHead, amount) => {
+  assertFundHead(fundHead);
   const project = await findProjectByCode(projectCode);
 
   if (!project) return false;
@@ -392,6 +429,7 @@ export const returnOfferFund = async (projectCode, fundHead, amount) => {
 };
 
 export const releaseFund = async (projectCode, fundHead, amount) => {
+  assertFundHead(fundHead);
   const project = await findProjectByCode(projectCode);
 
   if (!project) return false;
@@ -403,3 +441,29 @@ export const releaseFund = async (projectCode, fundHead, amount) => {
 
   return result.modifiedCount === 1;
 };
+
+// Head-wise transfer by the PI: moves `amount` from one head to another.
+// Only the free balance of the source head can move (checked atomically
+// together with the update), and Manpower / Equipment can never be the
+// source. The signed request is kept in project.fundTransfers.
+export const transferFund = async (project, fromHead, toHead, amount, entry) => {
+  assertFundHead(fromHead);
+  assertFundHead(toHead);
+  const signed = Number(signedHeads(project)[fromHead]) || 0;
+
+  const result = await ProjectRegistration.collection.updateOne(
+    { _id: project._id, ...fitsInHead(fromHead, amount, signed) },
+    {
+      $inc: {
+        [`transferredFunds.${fromHead}`]: -amount,
+        [`transferredFunds.${toHead}`]: amount,
+      },
+      $push: { fundTransfers: entry },
+    },
+  );
+
+  return result.modifiedCount === 1;
+};
+
+export const isSignedHead = (project, head) =>
+  Object.hasOwn(signedHeads(project), head);

@@ -8,6 +8,24 @@ import {
   keyMatchesPublicKey,
 } from "../../utils/digitalSignature";
 import { axiosInstance } from "../../config/api";
+import {
+  inputClass,
+  readOnlyClass,
+  pickerClass,
+  primaryBtn,
+  outlineBtn,
+  dangerBtn,
+  fileInputClass,
+  chipClass,
+  errorBoxClass,
+  itemCardClass,
+  openPicker,
+  FormHeader,
+  Section,
+  Label,
+  InfoGrid,
+  SubmitBar,
+} from "../../components/form";
 
 const emptyPosition = () => ({
   positionName: "",
@@ -251,17 +269,11 @@ const KEY_STATUS = {
   },
 };
 
-const baseInput =
-  "w-full border rounded-lg px-4 py-2 outline-none focus:ring-2 focus:ring-blue-500";
+// Clickable suggestion pill (agencies, positions, durations)
+const suggestionChip = `${chipClass} cursor-pointer transition hover:bg-[#124559] hover:border-[#124559] hover:text-white`;
 
-// Red border when the field has an error
-const inputClass = (error) =>
-  `${baseInput} ${error ? "border-red-500" : "border-gray-300"}`;
-const readOnlyClass = `${baseInput} border-gray-300 bg-gray-100 cursor-not-allowed`;
-const fileInputClass = (error) =>
-  `w-full mt-2 p-2 border rounded ${error ? "border-red-500" : ""}`;
-const chipClass =
-  "px-3 py-1 text-sm bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 rounded-full transition";
+// Small label above a row of suggestion pills
+const suggestionLabel = "text-xs text-gray-500 mt-2";
 
 // Links an input to its error message for screen readers
 const errorProps = (id, message) => ({
@@ -269,25 +281,15 @@ const errorProps = (id, message) => ({
   "aria-describedby": message ? `${id}-error` : undefined,
 });
 
-// `htmlFor` ties the label to its input: clicking the label focuses the
-// input and screen readers announce the label
-const Label = ({ htmlFor, children }) => (
-  <label
-    htmlFor={htmlFor}
-    className="block text-sm font-medium mb-1 text-gray-700"
-  >
-    {children}
-  </label>
-);
-
 // Error message under a field. `field-error` is used to scroll to the
-// first error on submit.
+// first error on submit. Kept local (not the shared FieldError) because
+// its id is what `aria-describedby` points to.
 const FieldError = ({ id, message }) =>
   message ? (
     <p
       id={`${id}-error`}
       role="alert"
-      className="field-error text-red-600 text-sm mt-2"
+      className="field-error text-red-600 text-sm mt-1"
     >
       {message}
     </p>
@@ -345,40 +347,13 @@ export default function ManpowerHiringForms({
   const keyCheckRun = useRef(0);
   const publicKeyPem = useRef(null);
 
-  // Requests of this PI still in progress (not yet blocked by R&D)
-  const [myRequests, setMyRequests] = useState([]);
-
-  useEffect(() => {
-    axiosInstance
-      .get(`/api/recruitment/my-requests`)
-      .then((res) => setMyRequests(Array.isArray(res.data) ? res.data : []))
-      .catch((err) => console.error(err));
-  }, []);
 
   // ---------- Derived values ----------
-  // Sanctioned - blocked (from the Fund Booking page)
+  // Sanctioned - blocked (from the Fund Booking page). Other pending
+  // requests are not subtracted: each request is checked on its own, and
+  // the amount is blocked only when R&D approves it (first approved wins).
   const headAmount = Number(selectedHeadAmount) || 0;
-
-  // Already asked for on this head by requests still in progress. The server
-  // counts the same amount, so several requests cannot over-book the head.
-  const inProcessAmount = useMemo(
-    () =>
-      myRequests
-        .filter(
-          (r) =>
-            r.status === "Pending" &&
-            !r.fundBlocked &&
-            r.signedPayload?.projectCode === formData.projectCode &&
-            r.signedPayload?.fundHead === selectedHead,
-        )
-        .reduce(
-          (total, r) => total + (Number(r.signedPayload?.requestedAmount) || 0),
-          0,
-        ),
-    [myRequests, formData.projectCode, selectedHead],
-  );
-
-  const availableAmount = headAmount - inProcessAmount;
+  const availableAmount = headAmount;
 
   // posts x maximum salary x duration (months). The server recalculates
   // this from the positions and rejects the request if it differs.
@@ -718,8 +693,8 @@ export default function ManpowerHiringForms({
       alert("✅ PDFs generated & request sent to DRRD for verification");
 
       // Open generated PDFs
-      if (data.advertisementUrl) window.open(data.advertisementUrl, "_blank");
-      if (data.approvalLetterUrl) window.open(data.approvalLetterUrl, "_blank");
+      if (data.advertisementUrl) window.open(data.advertisementUrl, "_blank", "noopener,noreferrer");
+      if (data.approvalLetterUrl) window.open(data.approvalLetterUrl, "_blank", "noopener,noreferrer");
 
       await refreshProject?.();
       navigate("/my-recruitment-requests");
@@ -741,243 +716,202 @@ export default function ManpowerHiringForms({
     submitting || isBudgetExceeded || keyStatus === "checking";
   const keyStatusInfo = KEY_STATUS[keyStatus];
 
+
   return (
-    <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6 md:p-8">
-      <div className="max-w-6xl mx-auto bg-white shadow-xl rounded-2xl p-4 sm:p-6 md:p-8">
-        <h1 className="text-xl sm:text-2xl md:text-3xl font-bold mb-6 md:mb-8 text-center">
-          Project Staff Recruitment Form
-        </h1>
+    // Embedded in FundBookingPage, which provides the page background
+    <div className="space-y-6">
+      <FormHeader
+        title="Project Staff Recruitment Form"
+        description="Fill the project, position and interview details, then sign with your key and submit to DRRD for verification."
+      />
 
-        {/* Problems with the project itself (not a single field) */}
-        {errors.form && (
-          <p
-            role="alert"
-            className="field-error mb-6 p-3 rounded-lg bg-red-50 border border-red-200 text-red-700"
-          >
-            {errors.form}
-          </p>
-        )}
+      {/* Problems with the project itself (not a single field) */}
+      {errors.form && (
+        <p role="alert" className={`field-error ${errorBoxClass}`}>
+          {errors.form}
+        </p>
+      )}
 
-        {/* noValidate: all problems are shown under the fields at once
-            instead of the browser's one-at-a-time bubbles */}
-        <form onSubmit={handleSubmit} noValidate className="space-y-10">
-          {/* ========================= */}
-          {/* PROJECT DETAILS */}
-          {/* ========================= */}
-          <div>
-            <h2 className="text-xl font-semibold mb-4 border-b pb-2">
-              Project Details
-            </h2>
+      {/* noValidate: all problems are shown under the fields at once
+          instead of the browser's one-at-a-time bubbles */}
+      <form onSubmit={handleSubmit} noValidate className="space-y-6">
+        {/* ========================= */}
+        {/* PROJECT DETAILS */}
+        {/* ========================= */}
+        <Section
+          title="Project Details"
+          description="From the approved project and the selected fund head"
+        >
+          <InfoGrid
+            items={[
+              ["Date of Request", today],
+              ["Project Code", formData.projectCode],
+              ["Fund Head", formData.fundHead],
+              ["Project Title", formData.projectTitle, "sm:col-span-2 lg:col-span-3"],
+            ]}
+          />
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <Label htmlFor="mh-requestDate">Date of Request</Label>
-                <input
-                  id="mh-requestDate"
-                  type="date"
-                  value={today}
-                  readOnly
-                  className={readOnlyClass}
-                />
-              </div>
-
-              <div>
-                <Label htmlFor="mh-projectTitle">Project Title</Label>
-                <input
-                  id="mh-projectTitle"
-                  type="text"
-                  value={formData.projectTitle}
-                  readOnly
-                  className={readOnlyClass}
-                />
-              </div>
-
-              <div>
-                <Label htmlFor="mh-projectCode">Project Code</Label>
-                <input
-                  id="mh-projectCode"
-                  type="text"
-                  value={formData.projectCode}
-                  readOnly
-                  className={readOnlyClass}
-                />
-              </div>
-
-              <div>
-                <Label htmlFor="mh-fundHead">Fund Head</Label>
-                <input
-                  id="mh-fundHead"
-                  type="text"
-                  value={formData.fundHead}
-                  readOnly
-                  className={readOnlyClass}
-                />
-              </div>
-
-              <div className="md:col-span-2">
-                <Label htmlFor="mh-sponsoringAgency">Sponsoring Agency</Label>
-                <input
-                  id="mh-sponsoringAgency"
-                  type="text"
-                  name="sponsoringAgency"
-                  value={formData.sponsoringAgency}
-                  onChange={handleChange}
-                  placeholder="Enter Sponsoring Agency"
-                  className={inputClass(errors.sponsoringAgency)}
-                  {...errorProps("mh-sponsoringAgency", errors.sponsoringAgency)}
-                />
-                <FieldError
-                  id="mh-sponsoringAgency"
-                  message={errors.sponsoringAgency}
-                />
-                <p className="text-xs text-gray-500 mt-2">Suggested Agencies</p>
-                <div className="flex flex-wrap gap-2 mt-2">
-                  {AGENCIES.map((agency) => (
-                    <button
-                      key={agency}
-                      type="button"
-                      onClick={() =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          sponsoringAgency: agency,
-                        }))
-                      }
-                      className={chipClass}
-                    >
-                      {agency}
-                    </button>
-                  ))}
-                </div>
-              </div>
+          <div className="mt-6">
+            <Label htmlFor="mh-sponsoringAgency">Sponsoring Agency</Label>
+            <input
+              id="mh-sponsoringAgency"
+              type="text"
+              name="sponsoringAgency"
+              value={formData.sponsoringAgency}
+              onChange={handleChange}
+              placeholder="Enter Sponsoring Agency"
+              className={inputClass(errors.sponsoringAgency)}
+              {...errorProps("mh-sponsoringAgency", errors.sponsoringAgency)}
+            />
+            <FieldError
+              id="mh-sponsoringAgency"
+              message={errors.sponsoringAgency}
+            />
+            <p className={suggestionLabel}>Suggested Agencies</p>
+            <div className="flex flex-wrap gap-2 mt-2">
+              {AGENCIES.map((agency) => (
+                <button
+                  key={agency}
+                  type="button"
+                  onClick={() =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      sponsoringAgency: agency,
+                    }))
+                  }
+                  className={suggestionChip}
+                >
+                  {agency}
+                </button>
+              ))}
             </div>
           </div>
+        </Section>
 
-          {/* ========================= */}
-          {/* PI DETAILS */}
-          {/* ========================= */}
-          <div>
-            <h2 className="text-xl font-semibold mb-4 border-b pb-2">
-              PI Details
-            </h2>
+        {/* ========================= */}
+        {/* PI DETAILS */}
+        {/* ========================= */}
+        <Section
+          title="PI Details"
+          description="Printed on the advertisement as the contact for this recruitment"
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <Label htmlFor="mh-piName">PI Name</Label>
+              <input
+                id="mh-piName"
+                type="text"
+                name="piName"
+                value={formData.piName}
+                readOnly
+                className={readOnlyClass}
+              />
+            </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <Label htmlFor="mh-piName">PI Name</Label>
-                <input
-                  id="mh-piName"
-                  type="text"
-                  name="piName"
-                  value={formData.piName}
-                  readOnly
-                  className={readOnlyClass}
-                />
-              </div>
+            <div>
+              <Label htmlFor="mh-piDesignation">PI Designation</Label>
+              <input
+                id="mh-piDesignation"
+                type="text"
+                name="piDesignation"
+                placeholder="e.g. Associate Professor"
+                value={formData.piDesignation}
+                onChange={handleChange}
+                className={inputClass(errors.piDesignation)}
+                {...errorProps("mh-piDesignation", errors.piDesignation)}
+              />
+              <FieldError
+                id="mh-piDesignation"
+                message={errors.piDesignation}
+              />
+            </div>
 
-              <div>
-                <Label htmlFor="mh-piDesignation">PI Designation</Label>
-                <input
-                  id="mh-piDesignation"
-                  type="text"
-                  name="piDesignation"
-                  placeholder="e.g. Associate Professor"
-                  value={formData.piDesignation}
-                  onChange={handleChange}
-                  className={inputClass(errors.piDesignation)}
-                  {...errorProps("mh-piDesignation", errors.piDesignation)}
-                />
-                <FieldError
-                  id="mh-piDesignation"
-                  message={errors.piDesignation}
-                />
-              </div>
+            <div>
+              <Label htmlFor="mh-officeAddress">Office Address</Label>
+              <input
+                id="mh-officeAddress"
+                type="text"
+                name="officeAddress"
+                placeholder="Enter office Address"
+                value={formData.officeAddress}
+                onChange={handleChange}
+                className={inputClass(errors.officeAddress)}
+                {...errorProps("mh-officeAddress", errors.officeAddress)}
+              />
+              <FieldError
+                id="mh-officeAddress"
+                message={errors.officeAddress}
+              />
+            </div>
 
-              <div>
-                <Label htmlFor="mh-officeAddress">Office Address</Label>
-                <input
-                  id="mh-officeAddress"
-                  type="text"
-                  name="officeAddress"
-                  placeholder="Enter office Address"
-                  value={formData.officeAddress}
-                  onChange={handleChange}
-                  className={inputClass(errors.officeAddress)}
-                  {...errorProps("mh-officeAddress", errors.officeAddress)}
-                />
-                <FieldError
-                  id="mh-officeAddress"
-                  message={errors.officeAddress}
-                />
-              </div>
+            <div>
+              <Label htmlFor="mh-piDepartment">PI Department</Label>
+              <input
+                id="mh-piDepartment"
+                type="text"
+                name="piDepartment"
+                value={formData.piDepartment}
+                readOnly
+                className={readOnlyClass}
+              />
+            </div>
 
-              <div>
-                <Label htmlFor="mh-piDepartment">PI Department</Label>
-                <input
-                  id="mh-piDepartment"
-                  type="text"
-                  name="piDepartment"
-                  value={formData.piDepartment}
-                  readOnly
-                  className={readOnlyClass}
-                />
-              </div>
+            <div>
+              <Label htmlFor="mh-piEmail">PI Email</Label>
+              <input
+                id="mh-piEmail"
+                type="email"
+                name="piEmail"
+                value={formData.piEmail}
+                readOnly
+                className={readOnlyClass}
+              />
+            </div>
 
-              <div>
-                <Label htmlFor="mh-piEmail">PI Email</Label>
-                <input
-                  id="mh-piEmail"
-                  type="email"
-                  name="piEmail"
-                  value={formData.piEmail}
-                  readOnly
-                  className={readOnlyClass}
-                />
-              </div>
-
-              <div>
-                <Label htmlFor="mh-piWebsite">PI Website</Label>
-                <input
-                  id="mh-piWebsite"
-                  type="url"
-                  name="piWebsite"
-                  placeholder="https://..."
-                  value={formData.piWebsite}
-                  onChange={handleChange}
-                  className={inputClass(errors.piWebsite)}
-                  {...errorProps("mh-piWebsite", errors.piWebsite)}
-                />
-                <FieldError id="mh-piWebsite" message={errors.piWebsite} />
-              </div>
+            <div>
+              <Label htmlFor="mh-piWebsite">PI Website</Label>
+              <input
+                id="mh-piWebsite"
+                type="url"
+                name="piWebsite"
+                placeholder="https://..."
+                value={formData.piWebsite}
+                onChange={handleChange}
+                className={inputClass(errors.piWebsite)}
+                {...errorProps("mh-piWebsite", errors.piWebsite)}
+              />
+              <FieldError id="mh-piWebsite" message={errors.piWebsite} />
             </div>
           </div>
+        </Section>
 
-          {/* ========================= */}
-          {/* POSITIONS */}
-          {/* ========================= */}
-          <div>
-            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4 border-b pb-2">
-              <h2 className="text-lg sm:text-xl font-semibold">Positions</h2>
-
-              <button
-                type="button"
-                onClick={addPosition}
-                className="bg-blue-600 text-white px-4 py-2 rounded-lg w-full sm:w-auto"
-              >
-                + Add Position
-              </button>
-            </div>
-
+        {/* ========================= */}
+        {/* POSITIONS */}
+        {/* ========================= */}
+        <Section
+          title="Positions"
+          description="Each post to be advertised, with its salary, duration and qualifications"
+          actions={
+            <button
+              type="button"
+              onClick={addPosition}
+              className={`${outlineBtn} w-full sm:w-auto`}
+            >
+              + Add Position
+            </button>
+          }
+        >
+          <div className="space-y-5">
             {formData.positions.map((position, positionIndex) => {
               const id = (field) => `mh-pos-${positionIndex}-${field}`;
-              const error = (field) => errors[positionKey(positionIndex, field)];
+              const error = (field) =>
+                errors[positionKey(positionIndex, field)];
               const onChange = (e) => handlePositionChange(positionIndex, e);
 
               return (
-                <div
-                  key={positionIndex}
-                  className="border rounded-xl p-4 sm:p-6 mb-6 sm:mb-8 bg-gray-50"
-                >
+                <div key={positionIndex} className={itemCardClass}>
                   <div className="flex justify-between items-center mb-4">
-                    <h3 className="font-semibold text-gray-700">
+                    <h3 className="font-semibold text-[#124559]">
                       Position {positionIndex + 1}
                     </h3>
 
@@ -985,7 +919,7 @@ export default function ManpowerHiringForms({
                       <button
                         type="button"
                         onClick={() => removePosition(positionIndex)}
-                        className="text-red-600 text-sm hover:underline"
+                        className={dangerBtn}
                       >
                         Remove
                       </button>
@@ -1003,15 +937,16 @@ export default function ManpowerHiringForms({
                         value={position.positionName}
                         onChange={onChange}
                         className={inputClass(error("positionName"))}
-                        {...errorProps(id("positionName"), error("positionName"))}
+                        {...errorProps(
+                          id("positionName"),
+                          error("positionName"),
+                        )}
                       />
                       <FieldError
                         id={id("positionName")}
                         message={error("positionName")}
                       />
-                      <p className="text-xs text-gray-500 mt-2">
-                        Suggested Positions
-                      </p>
+                      <p className={suggestionLabel}>Suggested Positions</p>
                       <div className="flex flex-wrap gap-2 mt-2">
                         {POSITION_SUGGESTIONS.map((item) => (
                           <button
@@ -1022,7 +957,7 @@ export default function ManpowerHiringForms({
                                 positionName: item,
                               })
                             }
-                            className={chipClass}
+                            className={suggestionChip}
                           >
                             {item}
                           </button>
@@ -1031,7 +966,9 @@ export default function ManpowerHiringForms({
                     </div>
 
                     <div>
-                      <Label htmlFor={id("numberOfPosts")}>Number of Posts</Label>
+                      <Label htmlFor={id("numberOfPosts")}>
+                        Number of Posts
+                      </Label>
                       <input
                         id={id("numberOfPosts")}
                         type="number"
@@ -1041,7 +978,10 @@ export default function ManpowerHiringForms({
                         value={position.numberOfPosts}
                         onChange={onChange}
                         className={inputClass(error("numberOfPosts"))}
-                        {...errorProps(id("numberOfPosts"), error("numberOfPosts"))}
+                        {...errorProps(
+                          id("numberOfPosts"),
+                          error("numberOfPosts"),
+                        )}
                       />
                       <FieldError
                         id={id("numberOfPosts")}
@@ -1140,7 +1080,7 @@ export default function ManpowerHiringForms({
 
                       <label
                         htmlFor={id("extendable")}
-                        className="flex items-center gap-2 mt-2 text-sm text-gray-700"
+                        className="flex items-center gap-2 mt-2 text-sm text-gray-700 cursor-pointer"
                       >
                         <input
                           id={id("extendable")}
@@ -1151,6 +1091,7 @@ export default function ManpowerHiringForms({
                               extendable: e.target.checked,
                             })
                           }
+                          className="h-4 w-4 accent-[#124559]"
                         />
                         Extendable
                       </label>
@@ -1159,9 +1100,7 @@ export default function ManpowerHiringForms({
                         id={id("duration")}
                         message={error("duration")}
                       />
-                      <p className="text-xs text-gray-500 mt-2">
-                        Suggested Durations
-                      </p>
+                      <p className={suggestionLabel}>Suggested Durations</p>
                       <div className="flex flex-wrap gap-2 mt-2">
                         {DURATION_SUGGESTIONS.map((suggestion) => {
                           const text = getDurationText(suggestion);
@@ -1173,7 +1112,7 @@ export default function ManpowerHiringForms({
                               onClick={() =>
                                 updatePosition(positionIndex, suggestion)
                               }
-                              className={chipClass}
+                              className={suggestionChip}
                             >
                               {text}
                             </button>
@@ -1184,282 +1123,295 @@ export default function ManpowerHiringForms({
                   </div>
 
                   {/* ESSENTIAL + DESIRABLE QUALIFICATIONS */}
-                  {QUALIFICATION_FIELDS.map(
-                    ({ field, title, placeholder, addLabel }) => (
-                      <fieldset key={field} className="mt-6">
-                        <legend className="font-semibold mb-2">{title}</legend>
-
-                        {position[field].map((item, index) => {
-                          const itemId = id(`${field}-${index}`);
-                          const itemError = error(`${field}.${index}`);
-
-                          return (
-                            <div key={index} className="mb-2">
-                              <div className="flex gap-2">
-                                <input
-                                  id={itemId}
-                                  type="text"
-                                  value={item}
-                                  placeholder={placeholder}
-                                  aria-label={`${placeholder} ${index + 1}`}
-                                  onChange={(e) =>
-                                    handleArrayChange(
-                                      positionIndex,
-                                      field,
-                                      index,
-                                      e.target.value,
-                                    )
-                                  }
-                                  className={inputClass(itemError)}
-                                  {...errorProps(itemId, itemError)}
-                                />
-
-                                {position[field].length > 1 && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      removeArrayField(positionIndex, field, index)
-                                    }
-                                    className="px-3 text-red-600 border border-red-200 rounded-lg hover:bg-red-50"
-                                    aria-label={`Remove ${placeholder} ${index + 1}`}
-                                  >
-                                    ✕
-                                  </button>
-                                )}
-                              </div>
-                              <FieldError id={itemId} message={itemError} />
-                            </div>
-                          );
-                        })}
-
-                        <button
-                          type="button"
-                          onClick={() => addArrayField(positionIndex, field)}
-                          className="text-blue-600 text-sm"
+                  <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    {QUALIFICATION_FIELDS.map(
+                      ({ field, title, placeholder, addLabel }) => (
+                        <fieldset
+                          key={field}
+                          className="rounded-xl border border-gray-200 bg-white p-4"
                         >
-                          {addLabel}
-                        </button>
-                      </fieldset>
-                    ),
-                  )}
+                          <legend className="px-1 text-sm font-semibold text-[#01161e]">
+                            {title}
+                          </legend>
+
+                          {position[field].map((item, index) => {
+                            const itemId = id(`${field}-${index}`);
+                            const itemError = error(`${field}.${index}`);
+
+                            return (
+                              <div key={index} className="mb-2">
+                                <div className="flex gap-2">
+                                  <input
+                                    id={itemId}
+                                    type="text"
+                                    value={item}
+                                    placeholder={placeholder}
+                                    aria-label={`${placeholder} ${index + 1}`}
+                                    onChange={(e) =>
+                                      handleArrayChange(
+                                        positionIndex,
+                                        field,
+                                        index,
+                                        e.target.value,
+                                      )
+                                    }
+                                    className={inputClass(itemError)}
+                                    {...errorProps(itemId, itemError)}
+                                  />
+
+                                  {position[field].length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        removeArrayField(
+                                          positionIndex,
+                                          field,
+                                          index,
+                                        )
+                                      }
+                                      className={dangerBtn}
+                                      aria-label={`Remove ${placeholder} ${index + 1}`}
+                                    >
+                                      ✕
+                                    </button>
+                                  )}
+                                </div>
+                                <FieldError id={itemId} message={itemError} />
+                              </div>
+                            );
+                          })}
+
+                          <button
+                            type="button"
+                            onClick={() => addArrayField(positionIndex, field)}
+                            className={`${outlineBtn} mt-1`}
+                          >
+                            {addLabel}
+                          </button>
+                        </fieldset>
+                      ),
+                    )}
+                  </div>
                 </div>
               );
             })}
           </div>
+        </Section>
 
-          {/* ========================= */}
-          {/* FUND SUMMARY */}
-          {/* ========================= */}
-          <div className="bg-gray-50 border rounded-2xl p-5">
-            <h3 className="text-lg font-semibold mb-1">Fund Summary</h3>
-            <p className="text-sm text-gray-500 mb-4">
-              Head: {formData.fundHead} · Estimated as posts × maximum salary ×
-              duration (months)
-            </p>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="bg-white rounded-xl p-4 shadow-sm border">
-                <p className="text-sm text-gray-500">Available Fund</p>
-                <p className="text-xl font-bold text-blue-600">
-                  ₹{fmt(availableAmount)}
-                </p>
-                {inProcessAmount > 0 && (
-                  <p className="text-xs text-gray-500 mt-1">
-                    ₹{fmt(headAmount)} in head − ₹{fmt(inProcessAmount)} in
-                    your other pending requests
-                  </p>
-                )}
-              </div>
-
-              <div className="bg-white rounded-xl p-4 shadow-sm border">
-                <p className="text-sm text-gray-500">Requested Amount</p>
-                <p className="text-xl font-bold text-orange-500">
-                  ₹{fmt(requestedAmount)}
-                </p>
-              </div>
-
-              <div className="bg-white rounded-xl p-4 shadow-sm border">
-                <p className="text-sm text-gray-500">Remaining Balance</p>
-                <p
-                  className={`text-xl font-bold ${
-                    remainingBalance < 0 ? "text-red-500" : "text-green-600"
-                  }`}
-                >
-                  ₹{fmt(remainingBalance)}
-                </p>
-              </div>
-            </div>
-
-            {isBudgetExceeded && (
-              <p className="field-error mt-4 text-red-500 font-medium">
-                Requested amount exceeds available fund balance
+        {/* ========================= */}
+        {/* FUND SUMMARY */}
+        {/* ========================= */}
+        <Section
+          title="Fund Summary"
+          description={`Head: ${formData.fundHead} · Estimated as posts × maximum salary × duration (months)`}
+        >
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="rounded-xl border border-[#aec3b0] bg-[#eef4f1] p-4">
+              <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                Available Fund
               </p>
-            )}
-          </div>
+              <p className="mt-1 text-xl font-bold text-[#124559]">
+                ₹{fmt(availableAmount)}
+              </p>
+            </div>
 
-          {/* ========================= */}
-          {/* SUBMISSION DETAILS */}
-          {/* ========================= */}
-          <div>
-            <h2 className="text-xl font-semibold mb-4 border-b pb-2">
-              Submission & Interview
-            </h2>
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
+              <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                Requested Amount
+              </p>
+              <p className="mt-1 text-xl font-bold text-amber-700">
+                ₹{fmt(requestedAmount)}
+              </p>
+            </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <Label htmlFor="mh-submissionEmail">Submission Email</Label>
-                <input
-                  id="mh-submissionEmail"
-                  type="email"
-                  name="submissionEmail"
-                  placeholder="Submission Email"
-                  value={formData.submissionEmail}
-                  onChange={handleChange}
-                  className={inputClass(errors.submissionEmail)}
-                  {...errorProps("mh-submissionEmail", errors.submissionEmail)}
-                />
-                <FieldError
-                  id="mh-submissionEmail"
-                  message={errors.submissionEmail}
-                />
-              </div>
-
-              <div>
-                <Label htmlFor="mh-emailSubject">Subject-line of the email</Label>
-                <input
-                  id="mh-emailSubject"
-                  type="text"
-                  name="emailSubject"
-                  placeholder="Email Subject"
-                  value={formData.emailSubject}
-                  onChange={handleChange}
-                  className={inputClass(errors.emailSubject)}
-                  {...errorProps("mh-emailSubject", errors.emailSubject)}
-                />
-                <FieldError
-                  id="mh-emailSubject"
-                  message={errors.emailSubject}
-                />
-              </div>
-
-              <div>
-                <Label htmlFor="mh-submissionDeadline">Submission Deadline</Label>
-                <input
-                  id="mh-submissionDeadline"
-                  type="datetime-local"
-                  min={localDateTime()}
-                  name="submissionDeadline"
-                  onFocus={showPicker}
-                  value={formData.submissionDeadline}
-                  onChange={handleChange}
-                  className={inputClass(errors.submissionDeadline)}
-                  {...errorProps(
-                    "mh-submissionDeadline",
-                    errors.submissionDeadline,
-                  )}
-                />
-                <FieldError
-                  id="mh-submissionDeadline"
-                  message={errors.submissionDeadline}
-                />
-              </div>
-
-              <div>
-                <Label htmlFor="mh-interviewDate">Interview Date</Label>
-                <input
-                  id="mh-interviewDate"
-                  type="date"
-                  name="interviewDate"
-                  min={formData.submissionDeadline?.slice(0, 10) || today}
-                  onFocus={showPicker}
-                  value={formData.interviewDate}
-                  onChange={handleChange}
-                  className={inputClass(errors.interviewDate)}
-                  {...errorProps("mh-interviewDate", errors.interviewDate)}
-                />
-                <FieldError
-                  id="mh-interviewDate"
-                  message={errors.interviewDate}
-                />
-              </div>
-
-              <div>
-                <Label htmlFor="mh-interviewMode">Interview Mode</Label>
-                <select
-                  id="mh-interviewMode"
-                  name="interviewMode"
-                  value={formData.interviewMode}
-                  onChange={handleChange}
-                  className={inputClass(errors.interviewMode)}
-                  {...errorProps("mh-interviewMode", errors.interviewMode)}
-                >
-                  <option value="">Select Interview Mode</option>
-                  <option value="Online">Online</option>
-                  <option value="Offline">Offline</option>
-                  <option value="Hybrid">Hybrid</option>
-                </select>
-                <FieldError
-                  id="mh-interviewMode"
-                  message={errors.interviewMode}
-                />
-              </div>
-
-              <div>
-                <Label htmlFor="mh-venue">Venue</Label>
-                <input
-                  id="mh-venue"
-                  type="text"
-                  name="venue"
-                  placeholder="Venue"
-                  value={formData.venue}
-                  onChange={handleChange}
-                  className={inputClass(errors.venue)}
-                  {...errorProps("mh-venue", errors.venue)}
-                />
-                <FieldError id="mh-venue" message={errors.venue} />
-              </div>
-
-              <div>
-                <Label htmlFor="mh-reportingTime">Reporting Time</Label>
-                <input
-                  id="mh-reportingTime"
-                  type="time"
-                  name="reportingTime"
-                  onFocus={showPicker}
-                  value={formData.reportingTime}
-                  onChange={handleChange}
-                  className={inputClass(errors.reportingTime)}
-                  {...errorProps("mh-reportingTime", errors.reportingTime)}
-                />
-                <FieldError
-                  id="mh-reportingTime"
-                  message={errors.reportingTime}
-                />
-              </div>
+            <div
+              className={`rounded-xl border p-4 ${
+                remainingBalance < 0
+                  ? "border-red-200 bg-red-50"
+                  : "border-green-200 bg-green-50"
+              }`}
+            >
+              <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                Remaining Balance
+              </p>
+              <p
+                className={`mt-1 text-xl font-bold ${
+                  remainingBalance < 0 ? "text-red-600" : "text-green-700"
+                }`}
+              >
+                ₹{fmt(remainingBalance)}
+              </p>
             </div>
           </div>
 
-          {/* ========================= */}
-          {/* COMMITTEE MEMBERS */}
-          {/* ========================= */}
+          {isBudgetExceeded && (
+            <p className={`field-error mt-4 font-medium ${errorBoxClass}`}>
+              Requested amount exceeds available fund balance
+            </p>
+          )}
+        </Section>
+
+        {/* ========================= */}
+        {/* SUBMISSION DETAILS */}
+        {/* ========================= */}
+        <Section
+          title="Submission & Interview"
+          description="Where candidates apply, by when, and when the interview is held"
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <Label htmlFor="mh-submissionEmail">Submission Email</Label>
+              <input
+                id="mh-submissionEmail"
+                type="email"
+                name="submissionEmail"
+                placeholder="Submission Email"
+                value={formData.submissionEmail}
+                onChange={handleChange}
+                className={inputClass(errors.submissionEmail)}
+                {...errorProps("mh-submissionEmail", errors.submissionEmail)}
+              />
+              <FieldError
+                id="mh-submissionEmail"
+                message={errors.submissionEmail}
+              />
+            </div>
+
+            <div>
+              <Label htmlFor="mh-emailSubject">Subject-line of the email</Label>
+              <input
+                id="mh-emailSubject"
+                type="text"
+                name="emailSubject"
+                placeholder="Email Subject"
+                value={formData.emailSubject}
+                onChange={handleChange}
+                className={inputClass(errors.emailSubject)}
+                {...errorProps("mh-emailSubject", errors.emailSubject)}
+              />
+              <FieldError
+                id="mh-emailSubject"
+                message={errors.emailSubject}
+              />
+            </div>
+
+            <div>
+              <Label htmlFor="mh-submissionDeadline">Submission Deadline</Label>
+              <input
+                id="mh-submissionDeadline"
+                type="datetime-local"
+                min={localDateTime()}
+                name="submissionDeadline"
+                onFocus={showPicker}
+                onClick={openPicker}
+                value={formData.submissionDeadline}
+                onChange={handleChange}
+                className={pickerClass(errors.submissionDeadline)}
+                {...errorProps(
+                  "mh-submissionDeadline",
+                  errors.submissionDeadline,
+                )}
+              />
+              <FieldError
+                id="mh-submissionDeadline"
+                message={errors.submissionDeadline}
+              />
+            </div>
+
+            <div>
+              <Label htmlFor="mh-interviewDate">Interview Date</Label>
+              <input
+                id="mh-interviewDate"
+                type="date"
+                name="interviewDate"
+                min={formData.submissionDeadline?.slice(0, 10) || today}
+                onFocus={showPicker}
+                onClick={openPicker}
+                value={formData.interviewDate}
+                onChange={handleChange}
+                className={pickerClass(errors.interviewDate)}
+                {...errorProps("mh-interviewDate", errors.interviewDate)}
+              />
+              <FieldError
+                id="mh-interviewDate"
+                message={errors.interviewDate}
+              />
+            </div>
+
+            <div>
+              <Label htmlFor="mh-interviewMode">Interview Mode</Label>
+              <select
+                id="mh-interviewMode"
+                name="interviewMode"
+                value={formData.interviewMode}
+                onChange={handleChange}
+                className={inputClass(errors.interviewMode)}
+                {...errorProps("mh-interviewMode", errors.interviewMode)}
+              >
+                <option value="">Select Interview Mode</option>
+                <option value="Online">Online</option>
+                <option value="Offline">Offline</option>
+                <option value="Hybrid">Hybrid</option>
+              </select>
+              <FieldError
+                id="mh-interviewMode"
+                message={errors.interviewMode}
+              />
+            </div>
+
+            <div>
+              <Label htmlFor="mh-venue">Venue</Label>
+              <input
+                id="mh-venue"
+                type="text"
+                name="venue"
+                placeholder="Venue"
+                value={formData.venue}
+                onChange={handleChange}
+                className={inputClass(errors.venue)}
+                {...errorProps("mh-venue", errors.venue)}
+              />
+              <FieldError id="mh-venue" message={errors.venue} />
+            </div>
+
+            <div>
+              <Label htmlFor="mh-reportingTime">Reporting Time</Label>
+              <input
+                id="mh-reportingTime"
+                type="time"
+                name="reportingTime"
+                onFocus={showPicker}
+                onClick={openPicker}
+                value={formData.reportingTime}
+                onChange={handleChange}
+                className={pickerClass(errors.reportingTime)}
+                {...errorProps("mh-reportingTime", errors.reportingTime)}
+              />
+              <FieldError
+                id="mh-reportingTime"
+                message={errors.reportingTime}
+              />
+            </div>
+          </div>
+        </Section>
+
+        {/* ========================= */}
+        {/* COMMITTEE MEMBERS */}
+        {/* ========================= */}
+        <Section
+          title={<span id="mh-committee-title">Committee Members</span>}
+          description="Members of the selection committee"
+          actions={
+            <button
+              type="button"
+              onClick={addCommitteeMember}
+              className={`${outlineBtn} w-full sm:w-auto`}
+            >
+              + Add Member
+            </button>
+          }
+        >
           <div role="group" aria-labelledby="mh-committee-title">
-            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4 border-b pb-2">
-              <h2
-                id="mh-committee-title"
-                className="text-lg sm:text-xl font-semibold"
-              >
-                Committee Members
-              </h2>
-
-              <button
-                type="button"
-                onClick={addCommitteeMember}
-                className="bg-green-600 text-white px-4 py-2 rounded-lg w-full sm:w-auto"
-              >
-                + Add Member
-              </button>
-            </div>
-
             {formData.committeeMembers.map((member, index) => {
               const memberId = `mh-committee-${index}`;
               const memberError = errors[`committeeMembers.${index}`];
@@ -1484,7 +1436,7 @@ export default function ManpowerHiringForms({
                       <button
                         type="button"
                         onClick={() => removeCommitteeMember(index)}
-                        className="px-3 text-red-600 border border-red-200 rounded-lg hover:bg-red-50"
+                        className={dangerBtn}
                         aria-label={`Remove committee member ${index + 1}`}
                       >
                         ✕
@@ -1496,85 +1448,85 @@ export default function ManpowerHiringForms({
               );
             })}
           </div>
+        </Section>
 
-          {/* ========================= */}
-          {/* ATTACHMENT */}
-          {/* ========================= */}
-          <div>
-            <Label htmlFor="mh-attachment">
-              Upload Application Form (Word .doc / .docx)
-            </Label>
+        {/* ========================= */}
+        {/* ATTACHMENT + PRIVATE KEY */}
+        {/* ========================= */}
+        <Section
+          title="Documents & Signature"
+          description="Upload the application form and sign the request with your key"
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div>
+              <Label htmlFor="mh-attachment">
+                Upload Application Form (Word .doc / .docx)
+              </Label>
 
-            <input
-              id="mh-attachment"
-              type="file"
-              accept={WORD_ACCEPT}
-              onChange={handleAttachmentChange}
-              className={fileInputClass(errors.attachment)}
-              {...errorProps("mh-attachment", errors.attachment)}
-            />
+              <input
+                id="mh-attachment"
+                type="file"
+                accept={WORD_ACCEPT}
+                onChange={handleAttachmentChange}
+                className={fileInputClass(errors.attachment)}
+                {...errorProps("mh-attachment", errors.attachment)}
+              />
 
-            <p className="text-xs text-gray-500 mt-1">Maximum size 5MB</p>
-            <FieldError id="mh-attachment" message={errors.attachment} />
-          </div>
+              <p className="text-xs text-gray-500 mt-1">Maximum size 5MB</p>
+              <FieldError id="mh-attachment" message={errors.attachment} />
+            </div>
 
-          {/* ========================= */}
-          {/* PRIVATE KEY */}
-          {/* ========================= */}
-          <div>
-            <Label htmlFor="mh-privateKey">Upload Your Signing Key (.pem)</Label>
+            <div>
+              <Label htmlFor="mh-privateKey">
+                Upload Your Signing Key (.pem)
+              </Label>
 
-            <input
-              id="mh-privateKey"
-              type="file"
-              accept=".pem"
-              onChange={handleKeyFileChange}
-              className={fileInputClass(errors.privateKeyFile)}
-              {...errorProps("mh-privateKey", errors.privateKeyFile)}
-            />
+              <input
+                id="mh-privateKey"
+                type="file"
+                accept=".pem"
+                onChange={handleKeyFileChange}
+                className={fileInputClass(errors.privateKeyFile)}
+                {...errorProps("mh-privateKey", errors.privateKeyFile)}
+              />
 
-            <p className="text-xs text-gray-500 mt-1">
-              Required for digital signature verification. The key is used in
-              your browser only and is never uploaded.
-            </p>
-
-            {keyStatusInfo && !errors.privateKeyFile && (
-              <p className={`text-sm mt-2 ${keyStatusInfo.color}`}>
-                {keyStatusInfo.text}
+              <p className="text-xs text-gray-500 mt-1">
+                Required for digital signature verification. The key is used in
+                your browser only and is never uploaded.
               </p>
-            )}
-            <FieldError id="mh-privateKey" message={errors.privateKeyFile} />
-          </div>
 
-          {/* SUBMIT */}
-          <div>
-            {showAllErrors && errorCount > 0 && (
-              <p role="alert" className="mb-3 text-red-600 font-medium">
-                Please fix {errorCount} problem{errorCount > 1 ? "s" : ""}{" "}
-                highlighted above.
-              </p>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              <button
-                type="submit"
-                disabled={submitDisabled}
-                className={`btn-primary ${
-                  submitDisabled
-                    ? "bg-gray-400 cursor-not-allowed"
-                    : "bg-blue-700 hover:bg-blue-800"
-                }`}
-              >
-                {submitting
-                  ? "Submitting..."
-                  : keyStatus === "checking"
-                    ? "Checking key..."
-                    : "Submit to DRRD"}
-              </button>
+              {keyStatusInfo && !errors.privateKeyFile && (
+                <p className={`text-sm mt-2 ${keyStatusInfo.color}`}>
+                  {keyStatusInfo.text}
+                </p>
+              )}
+              <FieldError id="mh-privateKey" message={errors.privateKeyFile} />
             </div>
           </div>
-        </form>
-      </div>
+        </Section>
+
+        {/* SUBMIT */}
+        <SubmitBar
+          message="The advertisement and approval letter are generated and sent to DRRD for verification."
+          error={
+            showAllErrors &&
+            errorCount > 0 &&
+            `Please fix ${errorCount} problem${errorCount > 1 ? "s" : ""} highlighted above.`
+          }
+        >
+          <button
+            type="submit"
+            disabled={submitDisabled}
+            className={`${primaryBtn} sm:min-w-[180px]`}
+          >
+            {submitting
+              ? "Submitting..."
+              : keyStatus === "checking"
+                ? "Checking key..."
+                : "Submit to DRRD"}
+          </button>
+        </SubmitBar>
+      </form>
     </div>
   );
 }

@@ -142,6 +142,14 @@ export default function DashboardDRRD() {
     return () => clearInterval(timer);
   }, []);
 
+  // Header Refresh: reload this dashboard and the offer letter panel
+  const [refreshKey, setRefreshKey] = useState(0);
+  const refreshAll = () => {
+    fetchData();
+    fetchOfferCount();
+    setRefreshKey((k) => k + 1);
+  };
+
   // ======================================
   // STATS
   // ======================================
@@ -240,7 +248,7 @@ export default function DashboardDRRD() {
         </div>
 
         <button
-          onClick={fetchData}
+          onClick={refreshAll}
           disabled={loading}
           className="btn-primary w-full sm:w-auto"
         >
@@ -282,7 +290,11 @@ export default function DashboardDRRD() {
       </div>
 
       {section === "offers" && (
-        <OfferRequestsPanel role="DRRD" onChange={fetchOfferCount} />
+        <OfferRequestsPanel
+          role="DRRD"
+          onChange={fetchOfferCount}
+          refreshKey={refreshKey}
+        />
       )}
 
       {section === "ads" && (
@@ -450,7 +462,7 @@ export default function DashboardDRRD() {
                           <a
                             href={recruitment.recruitmentAdPath}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             className="text-blue-600 hover:underline"
                           >
                             Advertisement
@@ -461,7 +473,7 @@ export default function DashboardDRRD() {
                           <a
                             href={recruitment.approvalLetterPath}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             className="text-blue-600 hover:underline"
                           >
                             Approval Letter
@@ -472,7 +484,7 @@ export default function DashboardDRRD() {
                           <a
                             href={recruitment.attachment}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             className="text-blue-600 hover:underline"
                           >
                             Application Form

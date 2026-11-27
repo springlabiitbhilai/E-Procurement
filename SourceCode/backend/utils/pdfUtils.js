@@ -4,8 +4,8 @@ import ejs from "ejs";
 import path from "path";
 import fs from "fs";
 import puppeteer from "puppeteer";
-import chromium from "@sparticuz/chromium";
 import { fileURLToPath } from "url";
+import { env } from "../config/env.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -184,26 +184,80 @@ const pdfHeaderFooter = ({ logoBase64, g20Base64, azadiBase64 }) => {
   return { headerTemplate, footerTemplate };
 };
 
-export const launchBrowser = async () => {
-  // for local
-//   return puppeteer.launch({
-//     executablePath: puppeteer.executablePath(),
-//     headless: true,
-//   });
+// ======================================
+// At most MAX_BROWSERS Chromium processes run at once. Each one needs a few
+// hundred MB, so without a limit a handful of simultaneous requests can
+// exhaust a small server. Extra requests wait their turn (up to MAX_WAITING).
+// ======================================
+const MAX_BROWSERS = 2;
+const MAX_WAITING = 20;
+let running = 0;
+const waiting = [];
 
-  // for Production
-  const isProduction = process.env.NODE_ENV === "production";
-
-  return puppeteer.launch({
-    executablePath: isProduction
-      ? await chromium.executablePath()
-      : puppeteer.executablePath(),
-    args: isProduction ? chromium.args : [],
-    headless: true,
+const acquire = () =>
+  new Promise((resolve, reject) => {
+    if (running < MAX_BROWSERS) {
+      running++;
+      return resolve();
+    }
+    if (waiting.length >= MAX_WAITING) {
+      const error = new Error("PDF generator is busy. Please try again shortly.");
+      error.status = 503;
+      error.expose = true;
+      return reject(error);
+    }
+    waiting.push(resolve);
   });
+
+const release = () => {
+  const next = waiting.shift();
+  if (next) next(); // hand the slot straight to the next in line
+  else running--;
 };
 
-// Renders templates/<templateName> with `data` into a PDF buffer
+export const launchBrowser = async () => {
+  await acquire();
+
+  try {
+    const args = [];
+
+    // Chromium refuses to start as root (Docker, some hosts) unless the
+    // sandbox is off. Only switch it off when the host needs it.
+    if (env.PUPPETEER_NO_SANDBOX) {
+      args.push("--no-sandbox", "--disable-setuid-sandbox");
+    }
+
+    const browser = await puppeteer.launch({
+      executablePath: puppeteer.executablePath(),
+      headless: true,
+      args,
+    });
+
+    // the slot is given back when the browser is closed (once)
+    const close = browser.close.bind(browser);
+    let released = false;
+    browser.close = async () => {
+      try {
+        await close();
+      } finally {
+        if (!released) {
+          released = true;
+          release();
+        }
+      }
+    };
+
+    return browser;
+  } catch (error) {
+    release();
+    throw error;
+  }
+};
+
+// Renders templates/<templateName> with `data` into a PDF buffer.
+// The page is locked down: no JavaScript and no network. Letters only need the
+// HTML and the logos embedded in it, so a value typed into a form can never
+// make the server's browser run a script or fetch a URL.
 export const renderPdf = async (browser, templateName, data, logos) => {
   const html = await ejs.renderFile(
     path.join(__dirname, "../templates", templateName),
@@ -213,6 +267,15 @@ export const renderPdf = async (browser, templateName, data, logos) => {
   const page = await browser.newPage();
 
   try {
+    await page.setJavaScriptEnabled(false);
+    await page.setRequestInterception(true);
+    page.on("request", (request) => {
+      const url = request.url();
+      // setContent loads about:blank; logos are data: URIs
+      if (url.startsWith("data:") || url === "about:blank") request.continue();
+      else request.abort();
+    });
+
     await page.setContent(html);
 
     return await page.pdf({
@@ -225,4 +288,3 @@ export const renderPdf = async (browser, templateName, data, logos) => {
     await page.close();
   }
 };
-

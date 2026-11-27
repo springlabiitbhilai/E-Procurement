@@ -33,8 +33,7 @@ const formatMonths = (months) => Number(months.toFixed(2)).toLocaleString();
 
 const FUND_ROWS = [
   { key: "total", label: "Fund Available", color: "" },
-  { key: "blocked", label: "Fund Booked", color: "text-orange-600" },
-  { key: "utilised", label: "Fund Utilised", color: "text-purple-700" },
+  { key: "booked", label: "Fund Booked", color: "text-orange-600" },
   { key: "available", label: "Closing Balance" },
 ];
 
@@ -57,29 +56,54 @@ export default function RecruitmentFundDetails({ recruitment }) {
     };
   });
 
-  // Every head: sanctioned (signed by the PI, never changed) - booked
-  // (advertisements) - utilised (offer letters issued)
-  const heads = Object.entries(funds?.divisionHeads || {}).map(
-    ([head, amount]) => {
-      const total = Number(amount) || 0;
-      const blocked = Number(funds?.blockedFunds?.[head]) || 0;
-      const utilised = Number(funds?.utilisedFunds?.[head]) || 0;
+  // Running balance, one request at a time:
+  //   Fund Available   = what was left before this request
+  //   Fund Booked      = this request's amount (requested head only)
+  //   Closing Balance  = Fund Available - Fund Booked
+  // so the next request's Fund Available is this one's Closing Balance.
+  //
+  // The project's live balance (sanctioned - blocked - utilised) already
+  // excludes this request once R&D has blocked it, so it is added back to
+  // get the balance "before" it. A pending request is not blocked yet, so
+  // the live balance is already the "before" value. A rejected one books
+  // nothing.
+  const amount = Number(form.requestedAmount) || 0;
+  const booked =
+    recruitment.fundBlocked || recruitment.status === "Pending" ? amount : 0;
+  const addBack = recruitment.fundBlocked ? amount : 0;
 
-      return { head, total, blocked, utilised, available: total - blocked - utilised };
+  const liveBalance = (sanctioned, head) =>
+    sanctioned -
+    (Number(funds?.blockedFunds?.[head]) || 0) -
+    (Number(funds?.utilisedFunds?.[head]) || 0);
+
+  const heads = Object.entries(funds?.divisionHeads || {}).map(
+    ([head, sanctioned]) => {
+      const requested = head === form.fundHead;
+      const total =
+        liveBalance(Number(sanctioned) || 0, head) + (requested ? addBack : 0);
+      const headBooked = requested ? booked : 0;
+
+      return { head, total, booked: headBooked, available: total - headBooked };
     },
   );
 
   // Last column: the whole project (total fund received)
-  const totalBlocked = heads.reduce((s, h) => s + h.blocked, 0);
-  const totalUtilised = heads.reduce((s, h) => s + h.utilised, 0);
+  const spent = (field) =>
+    Object.values(funds?.[field] || {}).reduce((s, v) => s + (Number(v) || 0), 0);
+  const projectTotal =
+    (Number(funds?.totalFundReceived) || 0) -
+    spent("blockedFunds") -
+    spent("utilisedFunds") +
+    addBack;
+
   const columns = [
     ...heads,
     {
       head: "Total Fund Received",
-      total: funds?.totalFundReceived || 0,
-      blocked: totalBlocked,
-      utilised: totalUtilised,
-      available: (funds?.totalFundReceived || 0) - totalBlocked - totalUtilised,
+      total: projectTotal,
+      booked,
+      available: projectTotal - booked,
       projectTotal: true,
     },
   ];
@@ -171,7 +195,9 @@ export default function RecruitmentFundDetails({ recruitment }) {
                                 : ""
                           }`}
                         >
-                          {formatAmount(col[row.key])}
+                          {row.key === "booked" && !col.booked
+                            ? "—"
+                            : formatAmount(col[row.key])}
                         </td>
                       );
                     })}

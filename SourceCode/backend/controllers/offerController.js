@@ -7,6 +7,12 @@ import User from "../models/user.js";
 import uploadPdfToCloudinary from "../utils/uploadPdfToCloudinary.js";
 import { loadLogos, launchBrowser, renderPdf } from "../utils/pdfUtils.js";
 import { getSignedPayload, getStage } from "../utils/recruitmentWorkflow.js";
+import { verifyFormSignature } from "../utils/signature.js";
+import { requirePdf } from "../utils/fileGuards.js";
+import { HttpError, sendCaught, parseJsonField } from "../utils/http.js";
+import { assertValid } from "../middleware/validate.js";
+import { offerForm } from "../validators/offerSchemas.js";
+import { offerFundPosition } from "../utils/offerFunds.js";
 
 // ======================================
 // OFFER LETTER REQUEST (PHASE 2) - PI SIDE
@@ -420,7 +426,7 @@ export const getOfferSource = async (req, res) => {
     });
   } catch (error) {
     console.error("Offer source error:", error);
-    res.status(500).json({ success: false, message: error.message || "Server Error" });
+    sendCaught(res, error);
   }
 };
 
@@ -451,7 +457,7 @@ export const saveOfferDraft = async (req, res) => {
     res.json({ success: true, savedAt: draft.updatedAt });
   } catch (error) {
     console.error("Save offer draft error:", error);
-    res.status(500).json({ success: false, message: error.message || "Server Error" });
+    sendCaught(res, error);
   }
 };
 
@@ -505,7 +511,7 @@ export const previewOfferPdf = async (req, res) => {
     res.send(Buffer.from(pdf));
   } catch (error) {
     console.error("Offer preview error:", error);
-    res.status(500).json({ success: false, message: error.message || "Server Error" });
+    sendCaught(res, error);
   }
 };
 
@@ -520,24 +526,17 @@ export const createOfferRequest = async (req, res) => {
       return sendError(res, [403, "Unauthorized"]);
     }
 
-    if (!req.body.payload || !req.body.signature) {
-      return sendError(res, [400, "Payload or signature missing"]);
-    }
-
-    const form = JSON.parse(req.body.payload);
+    const form = parseJsonField(req.body.payload, "payload");
+    assertValid(offerForm, form, "Form");
 
     // ---------- PI digital signature ----------
-    const user = await User.findOne({ email: req.user.email });
+    const user = await User.findById(req.user.id);
 
     if (!user?.publicKey) {
       return sendError(res, [404, "Public key not found"]);
     }
 
-    const verify = crypto.createVerify("RSA-SHA256");
-    verify.update(req.body.payload);
-    verify.end();
-
-    if (!verify.verify(user.publicKey, Buffer.from(req.body.signature, "base64"))) {
+    if (!verifyFormSignature(user.publicKey, req.body.payload, form, req.body.signature)) {
       return sendError(res, [400, "Invalid private key uploaded. Signature verification failed"]);
     }
 
@@ -574,9 +573,10 @@ export const createOfferRequest = async (req, res) => {
       ]);
     }
 
-    if (!req.file || path.extname(req.file.originalname).toLowerCase() !== ".pdf") {
+    if (!req.file) {
       return sendError(res, [400, "Upload the MoM signed by the selection committee (PDF)"]);
     }
+    requirePdf(req.file, "The signed MoM must be a PDF file");
 
     // ---------- Request letter (PI digitally signed) ----------
     const reference = `OFR/${form.projectCode}/${String(draft._id).slice(-6).toUpperCase()}`;
@@ -599,18 +599,16 @@ export const createOfferRequest = async (req, res) => {
     );
 
     // Uploads one after another, after the PDF is ready (no idle connection)
-    const stamp = Date.now();
-
     const momUpload = await uploadPdfToCloudinary(
       req.file.buffer,
       "e-procura-offer-moms",
-      `mom-${stamp}.pdf`,
+      "mom.pdf",
     );
 
     const letterUpload = await uploadPdfToCloudinary(
       letterPdf,
       "e-procura-generated-pdfs",
-      `offer-request-${stamp}.pdf`,
+      "offer-request.pdf",
     );
 
     // ---------- Draft -> request: workflow starts at DRRD verification ----------
@@ -624,7 +622,7 @@ export const createOfferRequest = async (req, res) => {
           signaturePI: req.body.signature,
           momPath: momUpload.secure_url,
           momPublicId: momUpload.public_id,
-          momOriginalName: req.file.originalname,
+          momOriginalName: path.basename(req.file.originalname).slice(0, 120),
           requestLetterPath: letterUpload.secure_url,
           totalAmount: computeTotalAmount(form.selectedCandidates),
           status: "Pending",
@@ -658,7 +656,7 @@ export const createOfferRequest = async (req, res) => {
     });
   } catch (error) {
     console.error("Create offer request error:", error);
-    res.status(500).json({ success: false, message: error.message || "Server Error" });
+    sendCaught(res, error);
   }
 };
 
@@ -673,7 +671,11 @@ export const getMyOfferRequests = async (req, res) => {
       .sort({ createdAt: -1 })
       .lean();
 
-    res.json({ success: true, requests });
+    // fund still blocked after the offer letters, deducted and returned by R&D
+    res.json({
+      success: true,
+      requests: requests.map((r) => ({ ...r, fundPosition: offerFundPosition(r) })),
+    });
   } catch (error) {
     console.error("My offer requests error:", error);
     res.status(500).json({ success: false, message: "Server Error" });

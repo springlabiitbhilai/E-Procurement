@@ -1,4 +1,8 @@
 import mongoose from "mongoose";
+import { protectPaths } from "../utils/immutable.js";
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const HTTPS_URL = /^https:\/\/[^\s]+$/;
 
 const projectRegistrationSchema = new mongoose.Schema(
   {
@@ -10,10 +14,13 @@ const projectRegistrationSchema = new mongoose.Schema(
       signaturePI: {
         type: String,
         required: true,
+        maxlength: 2048,
+        match: BASE64,
       },
       // Uploaded PDF
       attachmentUrl: {
         type: String,
+        match: HTTPS_URL,
       },
 
       attachmentPublicId: {
@@ -24,8 +31,12 @@ const projectRegistrationSchema = new mongoose.Schema(
         type: String,
       },
 
+      // Email of the PI, taken from the login token (never from the form)
       submittedBy: {
         type: String,
+        required: true,
+        trim: true,
+        maxlength: 254,
       },
       status: {
         type: String,
@@ -40,7 +51,7 @@ const projectRegistrationSchema = new mongoose.Schema(
     // R&D DECISION: everything lives inside the signed payload
 rndDecision: {
   signedPayload: mongoose.Schema.Types.Mixed, // action, projectCode, sequenceNumber, reason, signedById, ...
-  signatureRND: String,
+  signatureRND: { type: String, maxlength: 2048, match: BASE64 },
   signedById: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   year:Number,
   department:String,
@@ -51,11 +62,34 @@ rndDecision: {
   blockedFunds: mongoose.Schema.Types.Mixed,
   actionAt: Date,
 },
+    // Amounts per fund head, kept outside the signed payload so the PI's
+    // signed data never changes. Changed only by atomic $inc updates in
+    // utils/recruitmentWorkflow.js.
+    //   blockedFunds   booked by approved advertisements
+    //   utilisedFunds  amount of candidates who joined
+    blockedFunds: mongoose.Schema.Types.Mixed,
+    utilisedFunds: mongoose.Schema.Types.Mixed,
   },
   {
     timestamps: true,
   },
 );
+
+// Lookups used by every dashboard
+projectRegistrationSchema.index({
+  "piSubmission.submittedBy": 1,
+  "piSubmission.timestamp": -1,
+});
+projectRegistrationSchema.index({ "piSubmission.status": 1 });
+projectRegistrationSchema.index({ "rndDecision.signedPayload.projectCode": 1 });
+
+// What the PI signed (and the file it covers) can never be edited
+protectPaths(projectRegistrationSchema, [
+  "piSubmission.signedPayload",
+  "piSubmission.signaturePI",
+  "piSubmission.attachmentUrl",
+  "piSubmission.submittedBy",
+]);
 
 // to block duplicate sequence in same year and department
 projectRegistrationSchema.index(
