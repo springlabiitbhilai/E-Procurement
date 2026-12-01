@@ -4,6 +4,7 @@ import ejs from "ejs";
 import path from "path";
 import fs from "fs";
 import puppeteer from "puppeteer";
+import { install, Browser } from "@puppeteer/browsers";
 import { fileURLToPath } from "url";
 import { env } from "../config/env.js";
 
@@ -185,6 +186,46 @@ const pdfHeaderFooter = ({ logoBase64, g20Base64, azadiBase64 }) => {
 };
 
 // ======================================
+// Make sure Chrome is really on disk. On hosts like Render the copy that
+// `postinstall` downloads during the build can be missing when the service
+// runs ("Browser was not found at the configured executablePath"). In that
+// case download the exact build puppeteer expects, into the same folder, once.
+// ======================================
+let chromeReady = null;
+
+const ensureChrome = () => {
+  const executablePath = puppeteer.executablePath();
+  if (fs.existsSync(executablePath)) return Promise.resolve(executablePath);
+
+  if (!chromeReady) {
+    // .../<cacheDir>/chrome/<platform>-<buildId>/...
+    const match = executablePath.match(/^(.*)[\\/]chrome[\\/][^\\/]+?-([\d.]+)[\\/]/);
+    if (!match) {
+      return Promise.reject(new Error(`Chrome not found at ${executablePath}`));
+    }
+    const [, cacheDir, buildId] = match;
+    console.log(`Chrome missing, downloading build ${buildId} to ${cacheDir} ...`);
+
+    chromeReady = install({ browser: Browser.CHROME, buildId, cacheDir })
+      .then(() => {
+        console.log("Chrome downloaded.");
+        return executablePath;
+      })
+      .catch((error) => {
+        chromeReady = null; // let the next request try again
+        throw error;
+      });
+  }
+  return chromeReady;
+};
+
+// Start the download (if needed) as soon as the server boots, so the first
+// PDF request doesn't have to wait for it.
+ensureChrome().catch((error) =>
+  console.error("Could not prepare Chrome for PDFs:", error.message),
+);
+
+// ======================================
 // At most MAX_BROWSERS Chromium processes run at once. Each one needs a few
 // hundred MB, so without a limit a handful of simultaneous requests can
 // exhaust a small server. Extra requests wait their turn (up to MAX_WAITING).
@@ -228,7 +269,7 @@ export const launchBrowser = async () => {
     }
 
     const browser = await puppeteer.launch({
-      executablePath: puppeteer.executablePath(),
+      executablePath: await ensureChrome(),
       headless: true,
       args,
     });
