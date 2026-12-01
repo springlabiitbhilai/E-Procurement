@@ -10,8 +10,7 @@
   "scripts": {
     "start": "node index.js",
     "dev": "nodemon index.js",
-    "test": "node --test",
-    "postinstall": "npx puppeteer browsers install chrome"
+    "test": "node --test"
   },
   "author": "Renu Bakshi",
   "license": "ISC",
