@@ -4,6 +4,8 @@ import { axiosInstance } from "../../config/api";
 import BackButton from "../../components/BackButton";
 import { holdsFund } from "../../utils/offerWorkflow";
 import OfferFundSummary from "../../components/OfferFundSummary";
+import ListFilterBar from "../../components/ListFilterBar";
+import { matchesSearch } from "../../utils/listFilter";
 
 // PI view of offer letter requests (phase 2):
 // PI -> DRRD -> R&D -> DRRD -> DORD -> DRRD -> R&D (offer letters issued)
@@ -82,11 +84,19 @@ const getBadge = (request) =>
       ? { text: "Rejected", color: "bg-red-100 text-red-700" }
       : { text: "In Progress", color: "bg-yellow-100 text-yellow-700" };
 
+// Filter key of a request: Draft, In Progress, Completed or Rejected
+const statusOf = (request) =>
+  request.status === "Draft" ? "Draft" : getBadge(request).text;
+
+const STATUS_FILTERS = ["In Progress", "Completed", "Rejected", "Draft"];
+
 export default function MyOfferRequests() {
   const navigate = useNavigate();
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [filter, setFilter] = useState("All");
+  const [search, setSearch] = useState("");
 
   useEffect(() => {
     axiosInstance
@@ -97,6 +107,28 @@ export default function MyOfferRequests() {
       )
       .finally(() => setLoading(false));
   }, []);
+
+  const filters = [
+    { key: "All", label: "All", count: requests.length },
+    ...STATUS_FILTERS.map((key) => ({
+      key,
+      label: key,
+      count: requests.filter((r) => statusOf(r) === key).length,
+    })),
+  ];
+
+  const visibleRequests = requests.filter((r) => {
+    if (filter !== "All" && statusOf(r) !== filter) return false;
+    const form = r.signedPayload || {};
+    return matchesSearch(search, [
+      form.projectTitle,
+      form.projectCode || r.projectCode,
+      form.fundHead,
+      ...(form.selectedCandidates || []).flatMap((c) => [c.name, c.position, c.email]),
+      statusOf(r),
+      STAGE_TEXT[r.stage] || r.stage,
+    ]);
+  });
 
   return (
     <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6">
@@ -121,8 +153,27 @@ export default function MyOfferRequests() {
         </div>
       )}
 
+      {!loading && requests.length > 0 && (
+        <ListFilterBar
+          filters={filters}
+          filter={filter}
+          onFilter={setFilter}
+          search={search}
+          onSearch={setSearch}
+          placeholder="Search by project, code, candidate, position or status"
+          shown={visibleRequests.length}
+          total={requests.length}
+        />
+      )}
+
+      {!loading && requests.length > 0 && visibleRequests.length === 0 && (
+        <div className="bg-white rounded-xl p-10 text-center shadow">
+          <p className="text-gray-500">No results match your search/filter.</p>
+        </div>
+      )}
+
       <div className="space-y-6">
-        {requests.map((request) => {
+        {visibleRequests.map((request) => {
           // Not submitted yet: just offer to continue it
           if (request.status === "Draft") {
             return (

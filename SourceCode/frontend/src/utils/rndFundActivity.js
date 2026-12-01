@@ -16,10 +16,21 @@ export const ACTIVITY_TEXT = {
 export const isMoneyBack = (entry) => entry.type === "RETURN" || entry.type === "REFUND";
 
 // offers: offer letter requests (with signedPayload and fundLedger)
-// projectCode: only this project (optional). Newest first.
+// projectCode: the ONE project whose activity is wanted. A project's money
+// must never show up on another project, so with no code nothing is returned
+// (not everything). Newest first.
 export const fundActivityFromOffers = (offers = [], projectCode) =>
+  projectCode
+    ? activityOf(offers.filter((o) => o.signedPayload?.projectCode === projectCode))
+    : [];
+
+// Activity of all the PI's projects, each entry tagged with its projectCode
+// (only for the dashboard notice, which lists every project separately).
+export const fundActivityAllProjects = (offers = []) => activityOf(offers);
+
+const activityOf = (offers) =>
   offers
-    .filter((o) => !projectCode || o.signedPayload?.projectCode === projectCode)
+    .filter((o) => o.signedPayload?.projectCode)
     .flatMap((o) =>
       (o.fundLedger || []).map((e) => ({
         key: `${o._id}:${e.type}:${e.at}`,

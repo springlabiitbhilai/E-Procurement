@@ -6,6 +6,8 @@ import {
   RELEASE_STATUS,
   signReleaseDecision,
 } from "../../utils/fundRelease";
+import ListFilterBar from "../../components/ListFilterBar";
+import { matchesSearch } from "../../utils/listFilter";
 
 // R&D desk for fund release requests: the PI asks to give back the booking
 // of an approved advertisement; R&D approves (booking released to the head)
@@ -35,7 +37,9 @@ const SignatureLine = ({ label, status }) => {
 // refreshKey: bumped by the dashboard's Refresh button to reload the list
 export default function RndFundReleaseList({ onDecision, refreshKey = 0 }) {
   const [releases, setReleases] = useState([]);
-  const [showDecided, setShowDecided] = useState(false);
+  // PENDING | APPROVED | REJECTED | ALL
+  const [filter, setFilter] = useState("PENDING");
+  const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
   const [decision, setDecision] = useState(null);
   const [submitting, setSubmitting] = useState(false);
@@ -86,37 +90,55 @@ export default function RndFundReleaseList({ onDecision, refreshKey = 0 }) {
     }
   };
 
-  const pending = releases.filter((r) => r.status === "PENDING");
-  const decided = releases.filter((r) => r.status !== "PENDING");
-  const list = showDecided ? decided : pending;
+  const countOf = (status) => releases.filter((r) => r.status === status).length;
+  const pendingCount = countOf("PENDING");
+
+  const byFilter =
+    filter === "ALL" ? releases : releases.filter((r) => r.status === filter);
+
+  const list = byFilter.filter((r) => {
+    const p = r.piPayload || {};
+    return matchesSearch(search, [
+      p.projectCode,
+      p.projectTitle,
+      p.fundHead,
+      p.reason,
+      p.amount,
+      r.piName,
+      r.piEmail,
+      r.rndBy,
+      RELEASE_STATUS[r.status]?.text,
+    ]);
+  });
 
   return (
     <div>
-      <div className="flex gap-3 mb-8">
-        {[
-          { key: false, label: `Awaiting Decision (${pending.length})` },
-          { key: true, label: `Decided (${decided.length})` },
-        ].map((item) => (
-          <button
-            key={item.label}
-            onClick={() => setShowDecided(item.key)}
-            className={`px-5 py-2 rounded-lg font-medium transition ${
-              showDecided === item.key ? "bg-blue-600 text-white" : "bg-white border"
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
+      <ListFilterBar
+        filters={[
+          { key: "PENDING", label: "Awaiting Decision", count: pendingCount, badge: pendingCount },
+          { key: "APPROVED", label: "Released", count: countOf("APPROVED") },
+          { key: "REJECTED", label: "Rejected", count: countOf("REJECTED") },
+          { key: "ALL", label: "All", count: releases.length },
+        ]}
+        filter={filter}
+        onFilter={setFilter}
+        search={search}
+        onSearch={setSearch}
+        placeholder="Search by project code, PI, fund head, reason or amount"
+        shown={list.length}
+        total={byFilter.length}
+      />
 
       {loading && <p className="text-gray-600">Loading...</p>}
 
       {!loading && list.length === 0 && (
         <div className="bg-white rounded-xl p-10 text-center shadow">
           <p className="text-gray-500">
-            {showDecided
-              ? "No decided fund release requests."
-              : "No fund release requests awaiting decision."}
+            {byFilter.length > 0
+              ? "No results match your search/filter."
+              : filter === "PENDING"
+                ? "No fund release requests awaiting decision."
+                : "No fund release requests here."}
           </p>
         </div>
       )}

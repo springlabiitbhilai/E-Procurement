@@ -21,8 +21,12 @@ import {
 } from "../utils/offerWorkflow";
 import DecisionModal from "./DecisionModel";
 import OfferFundSummary from "./OfferFundSummary";
+import { OfferLetterForm, IssuedOfferLetters } from "./OfferLetterDetails";
+import { letterInputsFor, checkLetterInputs } from "../utils/offerLetters";
 import PreviousSignaturesCheck from "./PreviousSignaturesCheck";
 import SignatureBadge from "./SignatureBadge";
+import ListFilterBar from "./ListFilterBar";
+import { matchesSearch } from "../utils/listFilter";
 
 // ======================================
 // OFFER LETTER REQUESTS (PHASE 2) - shared by the DRRD, R&D and Dean
@@ -116,6 +120,7 @@ export default function OfferRequestsPanel({ role, onChange, refreshKey = 0 }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("action");
+  const [search, setSearch] = useState("");
   const [expandedId, setExpandedId] = useState(null);
 
   // Signature chain per request: { [id]: summary } and per step
@@ -127,12 +132,33 @@ export default function OfferRequestsPanel({ role, onChange, refreshKey = 0 }) {
   const [submitting, setSubmitting] = useState(false);
   const [joiningDates, setJoiningDates] = useState({});
 
+  // Offer letters (R&D): next free number of the financial year and what R&D
+  // typed per request and candidate: { [offerId]: { [index]: { serial, address } } }
+  const [letterNext, setLetterNext] = useState(null);
+  const [letterInputs, setLetterInputs] = useState({});
+
+  const setLetterInput = (offerId, index, field, value) =>
+    setLetterInputs((prev) => ({
+      ...prev,
+      [offerId]: {
+        ...prev[offerId],
+        [index]: { ...prev[offerId]?.[index], [field]: value },
+      },
+    }));
+
   const fetchOffers = async () => {
     try {
       setLoading(true);
       setError("");
       const res = await axiosInstance.get(`/api/offers`);
       setOffers(res.data.offers || []);
+
+      if (role === "RND") {
+        axiosInstance
+          .get("/api/offers/letter-numbers/next")
+          .then((r) => setLetterNext(r.data))
+          .catch((err) => console.error(err));
+      }
     } catch (err) {
       console.error(err);
       setError(err.response?.data?.message || "Failed to load offer letter requests");
@@ -185,7 +211,38 @@ export default function OfferRequestsPanel({ role, onChange, refreshKey = 0 }) {
   }, [chainKey]);
 
   const actionRequired = offers.filter((o) => needsOfferAction(o, role));
-  const list = filter === "action" ? actionRequired : offers;
+
+  // Status filters: same stages for DRRD, the Dean and R&D
+  const STATUS_FILTERS = {
+    action: (o) => needsOfferAction(o, role),
+    progress: (o) => !["COMPLETED", "SENT_TO_PI"].includes(o.stage),
+    issued: (o) => o.stage === "COMPLETED",
+    returned: (o) => o.stage === "SENT_TO_PI",
+    all: () => true,
+  };
+  const filterButtons = [
+    { key: "action", label: "Action Required", badge: actionRequired.length },
+    { key: "progress", label: "In Progress" },
+    { key: "issued", label: "Offer Letters Issued" },
+    { key: "returned", label: "Sent back to PI" },
+    { key: "all", label: "All" },
+  ].map((f) => ({ ...f, count: offers.filter(STATUS_FILTERS[f.key]).length }));
+
+  const list = offers.filter(
+    (o) =>
+      STATUS_FILTERS[filter](o) &&
+      matchesSearch(search, [
+        o.signedPayload?.projectCode,
+        o.signedPayload?.projectTitle,
+        o.signedPayload?.piName,
+        o.signedPayload?.piDepartment,
+        o.signedPayload?.fundHead,
+        o.signedPayload?.position,
+        OFFER_STAGE_LABELS[o.stage],
+        ...(o.signedPayload?.selectedCandidates || []).flatMap((c) => [c.name, c.position, c.email]),
+      ]),
+  );
+  const statusOnly = offers.filter(STATUS_FILTERS[filter]);
 
   // ---------- Signed decisions ----------
   const submitDecision = async ({ privateKeyFile, reason }) => {
@@ -197,11 +254,22 @@ export default function OfferRequestsPanel({ role, onChange, refreshKey = 0 }) {
 
       const joinedOn = joining && action === "JOINED" ? joiningDates[`${offer._id}:${candidateIndex}`] : undefined;
 
+      // Issuing: the letter number and address of every candidate are signed too
+      const letters =
+        action === "OFFERS_ISSUED"
+          ? letterInputsFor(offer, letterInputs[offer._id], letterNext?.nextSerial).map((l) => ({
+              candidateIndex: l.candidateIndex,
+              serial: Number(l.serial),
+              address: l.address.trim(),
+            }))
+          : null;
+
       const payload = canonicalPayload({
         offerRequestId: offer._id,
         stage: joining ? "JOINING" : offer.stage,
         action,
         ...(joining ? { candidateIndex, ...(joinedOn && { joinedOn }) } : { remarks: reason || "" }),
+        ...(letters && { financialYear: letterNext.financialYear, letters }),
         formHash: offer.formHash,
         timestamp: new Date().toISOString(),
       });
@@ -275,7 +343,7 @@ export default function OfferRequestsPanel({ role, onChange, refreshKey = 0 }) {
         : action === "OFFERS_ISSUED"
           ? `Confirm that the offer letters were emailed to the candidates. ${formatAmount(
               Math.max(Number(offer.phase1Booked) || 0, Number(offer.totalAmount) || 0),
-            )} stays blocked. In the Fund Release tab you then deduct what each candidate who accepted will use and return the rest to the PI.`
+            )} stays blocked. The offer letters get the numbers and addresses you entered and can then be downloaded here. In the Fund Release tab you deduct what each candidate who accepted will use and return the rest to the PI.`
           : ACTION_DESCRIPTION[action];
 
     const label = getActions(offer).find((a) => a.action === action)?.label;
@@ -293,32 +361,30 @@ export default function OfferRequestsPanel({ role, onChange, refreshKey = 0 }) {
 
   return (
     <div>
-      {/* Filters */}
-      <div className="flex flex-wrap gap-2 mb-6">
-        {[
-          { key: "action", label: `Action Required (${actionRequired.length})` },
-          { key: "all", label: `All (${offers.length})` },
-        ].map((item) => (
-          <button
-            key={item.key}
-            onClick={() => setFilter(item.key)}
-            className={`px-4 py-1.5 rounded-lg text-sm font-medium transition ${
-              filter === item.key ? "bg-gray-800 text-white" : "bg-white border"
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
+      {/* Filters + search */}
+      <ListFilterBar
+        filters={filterButtons}
+        filter={filter}
+        onFilter={setFilter}
+        search={search}
+        onSearch={setSearch}
+        placeholder="Search by project code, title, PI, candidate, position or head"
+        shown={list.length}
+        total={offers.length}
+      />
 
       {error && <p className="bg-red-100 text-red-700 p-3 rounded-lg mb-6">{error}</p>}
 
       {!loading && list.length === 0 && (
         <div className="bg-white rounded-xl p-10 text-center shadow">
           <p className="text-gray-500">
-            {filter === "action"
-              ? "No offer letter requests need your action."
-              : "No offer letter requests yet."}
+            {search.trim() && statusOnly.length > 0
+              ? "No results match your search/filter."
+              : filter === "action"
+                ? "No offer letter requests need your action."
+                : offers.length > 0
+                  ? "No results match your search/filter."
+                  : "No offer letter requests yet."}
           </p>
         </div>
       )}
@@ -461,6 +527,9 @@ export default function OfferRequestsPanel({ role, onChange, refreshKey = 0 }) {
                 </table>
               </div>
 
+              {/* R&D: download the issued offer letters */}
+              {role === "RND" && offer.stage === "COMPLETED" && <IssuedOfferLetters offer={offer} />}
+
               {/* R&D fund check result */}
               {offer.fundCheck && (
                 <p
@@ -532,6 +601,18 @@ export default function OfferRequestsPanel({ role, onChange, refreshKey = 0 }) {
                     </p>
                   )}
 
+                  {/* R&D: letter number + address of each offer letter */}
+                  {role === "RND" && offer.stage === "RND_ISSUE_OFFER" && letterNext && (
+                    <OfferLetterForm
+                      offer={offer}
+                      prefix={letterNext.prefix}
+                      letters={letterInputsFor(offer, letterInputs[offer._id], letterNext.nextSerial)}
+                      onChange={(index, field, value) =>
+                        setLetterInput(offer._id, index, field, value)
+                      }
+                    />
+                  )}
+
                   <div className="flex flex-wrap gap-3 mt-4">
                     {getActions(offer).map((item) => {
                       // Approve-type actions need the earlier signatures
@@ -548,7 +629,18 @@ export default function OfferRequestsPanel({ role, onChange, refreshKey = 0 }) {
                         <button
                           key={item.action}
                           disabled={disabled}
-                          onClick={() => setDecision({ offer, action: item.action })}
+                          onClick={() => {
+                            // Every offer letter needs its number and address first
+                            if (item.action === "OFFERS_ISSUED") {
+                              if (!letterNext) return alert("Loading the letter numbers. Try again in a moment.");
+                              const problem = checkLetterInputs(
+                                offer,
+                                letterInputsFor(offer, letterInputs[offer._id], letterNext.nextSerial),
+                              );
+                              if (problem) return alert(problem);
+                            }
+                            setDecision({ offer, action: item.action });
+                          }}
                           className={`flex-1 px-3 py-2 rounded-lg text-sm font-medium text-white transition ${
                             disabled
                               ? "bg-gray-300 cursor-not-allowed"

@@ -109,6 +109,21 @@ const offerRequestSchema = new mongoose.Schema(
       releasedAt: Date,
     },
 
+    // Offer letters issued by R&D (step 7), one per selected candidate.
+    // The number and address are part of R&D's signed OFFERS_ISSUED payload;
+    // the PDF is rendered from this data (templates/offerLetter.ejs).
+    offerLetters: [
+      {
+        _id: false,
+        candidateIndex: Number,
+        financialYear: String, // "2026-27"
+        serial: Number, // 195
+        letterNo: String, // "IITBH/R&D/2026-27/195"
+        address: String,
+        issuedOn: Date,
+      },
+    ],
+
     // R&D fund settlement after the offer letters (Fund Release tab).
     // Every entry moves money out of fundHeld:
     //   DEDUCT  amount used by one candidate: blocked -> utilised

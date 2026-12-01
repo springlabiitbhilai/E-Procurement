@@ -18,6 +18,17 @@ import {
   RETURN_ACTION,
   REFUND_ACTION,
 } from "../utils/offerFunds.js";
+import OfferLetterNumber from "../models/offerLetterNumberModel.js";
+import {
+  LETTER_PREFIX,
+  financialYearOf,
+  letterNumber,
+  nextSerial,
+  validateLetterDetails,
+  usedNumbers,
+  offerLetterData,
+} from "../utils/offerLetter.js";
+import { launchBrowser, renderPdf, loadLogos } from "../utils/pdfUtils.js";
 import {
   OFFER_STAGES as S,
   OFFER_TRANSITIONS,
@@ -36,6 +47,13 @@ import {
 
 const sendError = (res, status, message) =>
   res.status(status).json({ success: false, message });
+
+// Gives back the offer letter numbers reserved for a request that did not
+// move on (another desk acted first, or the fund could not be held)
+const releaseLetterNumbers = (offerRequestId) =>
+  OfferLetterNumber.deleteMany({ offerRequestId }).catch((error) =>
+    console.error("Release letter numbers error:", error),
+  );
 
 // Amount of the advertisement still booked from phase 1 (released when the
 // offer letters are issued)
@@ -200,6 +218,58 @@ export const offerAction = async (req, res) => {
       };
     }
 
+    // ---------- Offer letters: number + address per candidate ----------
+    // Signed by R&D in the payload. The numbers are reserved here (unique per
+    // financial year) and given back if the request does not move on.
+    let offerLetters;
+
+    if (action === "OFFERS_ISSUED") {
+      const financialYear = financialYearOf();
+
+      if (payload.financialYear !== financialYear) {
+        return sendError(res, 400, "The financial year has changed. Refresh and enter the letter numbers again.");
+      }
+
+      const details = validateLetterDetails(
+        payload.letters,
+        (form.selectedCandidates || []).length,
+      );
+      if (details.error) return sendError(res, 400, details.error);
+
+      const taken = await usedNumbers(financialYear, details.letters.map((l) => l.serial));
+      if (taken.length) {
+        return sendError(res, 409, `Letter number already used: ${taken.join(", ")}. Choose another number.`);
+      }
+
+      const issuedOn = new Date();
+      offerLetters = details.letters.map((l) => ({
+        candidateIndex: l.candidateIndex,
+        financialYear,
+        serial: l.serial,
+        letterNo: letterNumber(financialYear, l.serial),
+        address: l.address,
+        issuedOn,
+      }));
+
+      try {
+        await OfferLetterNumber.insertMany(
+          offerLetters.map((l) => ({
+            financialYear,
+            serial: l.serial,
+            letterNo: l.letterNo,
+            offerRequestId: offer._id,
+            candidateIndex: l.candidateIndex,
+          })),
+        );
+      } catch (numberError) {
+        await releaseLetterNumbers(offer._id);
+        if (numberError.code === 11000) {
+          return sendError(res, 409, "A letter number was just used by another letter. Refresh and choose another number.");
+        }
+        throw numberError;
+      }
+    }
+
     // ---------- Move to the next stage (atomically) ----------
     const status =
       nextStage === S.SENT_TO_PI
@@ -224,19 +294,25 @@ export const offerAction = async (req, res) => {
     const updated = await OfferRequest.findOneAndUpdate(
       { _id: id, stage },
       {
-        $set: { stage: nextStage, status, ...(fundCheck && { fundCheck }) },
+        $set: {
+          stage: nextStage,
+          status,
+          ...(fundCheck && { fundCheck }),
+          ...(offerLetters && { offerLetters }),
+        },
         $push: { history: historyEntry },
       },
       { new: true },
     );
 
     if (!updated) {
+      if (offerLetters) await releaseLetterNumbers(offer._id);
       return sendError(res, 409, "This request was just updated by someone else. Refresh.");
     }
 
     // ---------- Offer letters issued: keep the money blocked ----------
-    // Nothing goes back yet: the booking stays blocked until the candidates
-    // join and R&D releases the unused part (PUT /:id/release-fund).
+    // Nothing goes back yet: the booking stays blocked until R&D settles it
+    // in the Fund Release tab (deduct per candidate, return the rest).
     if (action === "OFFERS_ISSUED") {
       try {
         const project = await findProjectByCode(form.projectCode);
@@ -274,9 +350,12 @@ export const offerAction = async (req, res) => {
           { _id: id },
           {
             $set: { stage, status: "Pending" },
+            $unset: { offerLetters: 1 },
             $pull: { history: { at: historyEntry.at, action } },
           },
         );
+        // the letter numbers were not used after all
+        await releaseLetterNumbers(offer._id);
         // only our own message is shown; anything else (database, network) stays in the log
         console.error("Offer fund hold error:", fundError);
         return sendError(
@@ -768,6 +847,125 @@ export const refundCandidateFund = async (req, res) => {
   } catch (error) {
     console.error("Refund candidate fund error:", error);
     sendError(res, 500, "Server Error");
+  }
+};
+
+// ======================================
+// OFFER LETTERS (R&D)
+// GET  /api/offers/letter-numbers/next        next free number of the year
+// POST /api/offers/:id/offer-letter/preview   body: { candidateIndex, serial, address }
+// GET  /api/offers/:id/offer-letter/:index    the issued letter of one candidate
+// Format: templates/offerLetter.ejs (same as the institute's letter)
+// ======================================
+
+const sendPdf = (res, pdf, fileName) => {
+  res.set({
+    "Content-Type": "application/pdf",
+    "Content-Disposition": `inline; filename="${fileName}"`,
+  });
+  res.send(Buffer.from(pdf));
+};
+
+const renderOfferLetter = async (offer, candidateIndex, letter) => {
+  const recruitment = await Recruitment.findById(offer.recruitmentId).lean();
+
+  let browser;
+  try {
+    browser = await launchBrowser();
+    return await renderPdf(
+      browser,
+      "offerLetter.ejs",
+      offerLetterData({
+        offer,
+        ad: recruitment ? getSignedPayload(recruitment) : {},
+        candidateIndex,
+        letter,
+      }),
+      loadLogos(),
+    );
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+  }
+};
+
+// File name like "Offer-Letter-IITBH-R&D-2026-27-195-Renu-Bakshi.pdf"
+const letterFileName = (letterNo, name) =>
+  `Offer-Letter-${letterNo}-${name || "candidate"}`.replace(/[^A-Za-z0-9&-]+/g, "-") + ".pdf";
+
+export const getNextLetterNumber = async (req, res) => {
+  try {
+    const financialYear = financialYearOf();
+    res.json({
+      success: true,
+      financialYear,
+      prefix: `${LETTER_PREFIX}/${financialYear}/`,
+      nextSerial: await nextSerial(financialYear),
+    });
+  } catch (error) {
+    console.error("Next letter number error:", error);
+    sendError(res, 500, "Server Error");
+  }
+};
+
+export const previewOfferLetter = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { candidateIndex, serial, address } = req.body;
+
+    const offer = await OfferRequest.findById(id).lean();
+
+    if (!offer || offer.stage !== S.RND_ISSUE_OFFER) {
+      return sendError(res, 400, "This request is not waiting for the offer letters");
+    }
+
+    const candidates = offer.signedPayload?.selectedCandidates || [];
+    const index = Number(candidateIndex);
+    if (!candidates[index]) return sendError(res, 400, "Candidate not found");
+
+    // same checks as on issue, for this one candidate
+    const single = validateLetterDetails(
+      [{ candidateIndex: 0, serial, address }],
+      1,
+    );
+    if (single.error) return sendError(res, 400, single.error.replace("Candidate 1", candidates[index].name));
+
+    const financialYear = financialYearOf();
+    const taken = await usedNumbers(financialYear, [single.letters[0].serial]);
+    if (taken.length) {
+      return sendError(res, 409, `Letter number already used: ${taken[0]}. Choose another number.`);
+    }
+
+    const letterNo = letterNumber(financialYear, single.letters[0].serial);
+    const pdf = await renderOfferLetter(offer, index, {
+      letterNo,
+      address: single.letters[0].address,
+      issuedOn: new Date(),
+    });
+
+    sendPdf(res, pdf, letterFileName(`PREVIEW-${letterNo}`, candidates[index].name));
+  } catch (error) {
+    console.error("Offer letter preview error:", error);
+    sendError(res, error.status || 500, error.expose ? error.message : "Could not create the letter");
+  }
+};
+
+export const downloadOfferLetter = async (req, res) => {
+  try {
+    const { id, index } = req.params;
+    const offer = await OfferRequest.findById(id).lean();
+    const letter = offer?.offerLetters?.find((l) => l.candidateIndex === Number(index));
+
+    if (!offer || offer.stage !== S.COMPLETED || !letter) {
+      return sendError(res, 404, "Offer letter not found");
+    }
+
+    const name = offer.signedPayload?.selectedCandidates?.[letter.candidateIndex]?.name;
+    const pdf = await renderOfferLetter(offer, letter.candidateIndex, letter);
+
+    sendPdf(res, pdf, letterFileName(letter.letterNo, name));
+  } catch (error) {
+    console.error("Offer letter download error:", error);
+    sendError(res, error.status || 500, error.expose ? error.message : "Could not create the letter");
   }
 };
 

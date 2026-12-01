@@ -9,6 +9,8 @@ import WorkflowTracker from "../../components/WorkflowTracker";
 import PreviousSignaturesCheck from "../../components/PreviousSignaturesCheck";
 import RecruitmentFundDetails from "../../components/RecruitmentFundDetails";
 import { usePreviousSignatureChecks } from "../../utils/useHistoryVerification";
+import ListFilterBar from "../../components/ListFilterBar";
+import { matchesSearch } from "../../utils/listFilter";
 
 // R&D desk of the recruitment workflow: requests forwarded by DRRD wait
 // here for a fund availability check, then go back to DRRD
@@ -31,7 +33,9 @@ const FUND_ACTIONS = {
 // refreshKey: bumped by the dashboard's Refresh button to reload the list
 export default function RndFundCheckList({ onDecision, refreshKey = 0 }) {
   const [recruitments, setRecruitments] = useState([]);
-  const [showAll, setShowAll] = useState(false);
+  // PENDING | AVAILABLE | NOT_AVAILABLE | CHECKED (all checked)
+  const [filter, setFilter] = useState("PENDING");
+  const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
   const [expandedId, setExpandedId] = useState(null);
   const [decision, setDecision] = useState(null);
@@ -117,37 +121,58 @@ export default function RndFundCheckList({ onDecision, refreshKey = 0 }) {
     (r) => r.stage !== "RND_FUND_CHECK" && r.fundCheck,
   );
 
-  const list = showAll ? checked : pending;
+  const available = checked.filter((r) => r.fundCheck.available);
+  const notAvailable = checked.filter((r) => !r.fundCheck.available);
+
+  const byFilter = {
+    PENDING: pending,
+    AVAILABLE: available,
+    NOT_AVAILABLE: notAvailable,
+    CHECKED: checked,
+  }[filter];
+
+  const list = byFilter.filter((r) => {
+    const data = r.signedPayload || {};
+    return matchesSearch(search, [
+      data.projectTitle,
+      data.projectCode,
+      data.piName,
+      data.piEmail,
+      data.piDepartment,
+      data.fundHead,
+      STAGE_LABELS[r.stage] || r.stage,
+      ...(data.positions || []).map((p) => p.positionName),
+    ]);
+  });
 
   return (
     <div>
-      <div className="flex gap-3 mb-8">
-        {[
-          { key: false, label: `Awaiting Fund Check (${pending.length})` },
-          { key: true, label: `Checked (${checked.length})` },
-        ].map((item) => (
-          <button
-            key={item.label}
-            onClick={() => setShowAll(item.key)}
-            className={`px-5 py-2 rounded-lg font-medium transition ${
-              showAll === item.key
-                ? "bg-blue-600 text-white"
-                : "bg-white border"
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
+      <ListFilterBar
+        filters={[
+          { key: "PENDING", label: "Awaiting Fund Check", count: pending.length, badge: pending.length },
+          { key: "AVAILABLE", label: "Fund Available", count: available.length },
+          { key: "NOT_AVAILABLE", label: "Fund Not Available", count: notAvailable.length },
+          { key: "CHECKED", label: "All Checked", count: checked.length },
+        ]}
+        filter={filter}
+        onFilter={setFilter}
+        search={search}
+        onSearch={setSearch}
+        placeholder="Search by title, project code, PI, department, head or position"
+        shown={list.length}
+        total={byFilter.length}
+      />
 
       {loading && <p className="text-gray-600">Loading...</p>}
 
       {!loading && list.length === 0 && (
         <div className="bg-white rounded-xl p-10 text-center shadow">
           <p className="text-gray-500">
-            {showAll
-              ? "No checked recruitment requests."
-              : "No recruitment requests awaiting fund check."}
+            {byFilter.length > 0
+              ? "No results match your search/filter."
+              : filter === "PENDING"
+                ? "No recruitment requests awaiting fund check."
+                : "No checked recruitment requests."}
           </p>
         </div>
       )}

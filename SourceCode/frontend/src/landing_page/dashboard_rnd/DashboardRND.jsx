@@ -6,6 +6,8 @@ import RndFundCheckList from "./RndFundCheckList";
 import RndFundReleaseSection from "./RndFundReleaseSection";
 import OfferRequestsPanel from "../../components/OfferRequestsPanel";
 import { needsOfferAction, needsFundSettlement } from "../../utils/offerWorkflow";
+import ListFilterBar from "../../components/ListFilterBar";
+import { matchesSearch } from "../../utils/listFilter";
 
 // Same endpoint RndFundCheckList uses. Pending = stage "RND_FUND_CHECK"
 const RECRUITMENT_URL = "/api/recruitment";
@@ -43,6 +45,7 @@ export default function DashboardRND() {
   const [status, setStatus] = useState("PENDING");
   const [loading, setLoading] = useState(false);
   const [view, setView] = useState("projects");
+  const [search, setSearch] = useState("");
 
   // Pending-approval counts shown as alert badges
   const [pending, setPending] = useState({
@@ -141,6 +144,25 @@ export default function DashboardRND() {
         return "bg-yellow-100 text-yellow-700";
     }
   };
+
+  // Status filter is applied by the server; search runs on the loaded list
+  const changeStatus = (item) => {
+    setStatus(item);
+    fetchProjects(item);
+  };
+
+  const shownProjects = projects.filter((project) => {
+    const data = getProjectData(project);
+    return matchesSearch(search, [
+      data.title,
+      data.department,
+      data.piName,
+      data.piEmpId,
+      data.piEmail,
+      project.piSubmission?.status,
+      getRndPayload(project)?.projectCode,
+    ]);
+  });
 
   const releaseCount = pending.offerFunds + pending.piRequests;
   const totalPending =
@@ -298,23 +320,20 @@ export default function DashboardRND() {
         <>
           {/* Filter */}
 
-          <div className="flex gap-3 mb-8">
-            {["PENDING", "APPROVED", "REJECTED"].map((item) => (
-              <button
-                key={item}
-                onClick={() => {
-                  setStatus(item);
-                  fetchProjects(item);
-                }}
-                className={`px-5 py-2 rounded-lg font-medium transition flex items-center ${
-                  status === item ? "bg-blue-600 text-white" : "bg-white border"
-                }`}
-              >
-                {item}
-                {item === "PENDING" && <CountBadge count={pending.projects} />}
-              </button>
-            ))}
-          </div>
+          <ListFilterBar
+            filters={[
+              { key: "PENDING", label: "Pending", badge: pending.projects },
+              { key: "APPROVED", label: "Approved" },
+              { key: "REJECTED", label: "Rejected" },
+            ]}
+            filter={status}
+            onFilter={changeStatus}
+            search={search}
+            onSearch={setSearch}
+            placeholder="Search by title, PI, employee ID, department or project code"
+            shown={shownProjects.length}
+            total={projects.length}
+          />
 
           {/* Loading */}
 
@@ -330,10 +349,16 @@ export default function DashboardRND() {
             </div>
           )}
 
+          {!loading && projects.length > 0 && shownProjects.length === 0 && (
+            <div className="bg-white rounded-xl p-10 text-center shadow">
+              <p className="text-gray-500">No results match your search/filter.</p>
+            </div>
+          )}
+
           {/* Cards */}
 
           <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {projects.map((project) => {
+            {shownProjects.map((project) => {
               const data = getProjectData(project);
               const rndPayload = getRndPayload(project);
 

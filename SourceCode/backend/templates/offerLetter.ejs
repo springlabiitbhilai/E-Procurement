@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+
+    <!-- Offer letter (end of phase 2), issued by R&D to one selected
+         candidate. Letterhead and footer come from pdfUtils. -->
+
+    <style>
+        @page {
+            size: A4;
+            margin-top: 190px;
+            margin-bottom: 110px;
+            margin-left: 20mm;
+            margin-right: 20mm;
+        }
+
+        body {
+            font-family: "Times New Roman", serif;
+            font-size: 12.5px;
+            line-height: 1.35;
+            color: #000;
+            text-align: justify;
+        }
+
+        p {
+            margin: 3px 0;
+        }
+
+        .top {
+            display: flex;
+            justify-content: space-between;
+            font-weight: bold;
+            margin-bottom: 14px;
+        }
+
+        .subject {
+            margin-top: 2px;
+        }
+
+        ol.terms {
+            margin: 6px 0 6px 0;
+            padding-left: 22px;
+        }
+
+        ol.terms > li {
+            margin-bottom: 3px;
+        }
+
+        ol.docs {
+            list-style-type: lower-alpha;
+            margin: 3px 0;
+            padding-left: 22px;
+        }
+
+        ol.docs li {
+            list-style-type: none;
+        }
+
+        .sign {
+            margin-top: 46px;
+            text-align: right;
+            font-weight: bold;
+            page-break-inside: avoid;
+        }
+
+        .copy {
+            margin-top: 18px;
+            page-break-inside: avoid;
+        }
+
+        .copy ol {
+            margin: 2px 0;
+            padding-left: 20px;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="top">
+        <span>No: <%= letterNo %></span>
+        <span>Date: <%= letterDate %></span>
+    </div>
+
+    <p>To,</p>
+    <p>
+        <%= name %><br>
+        <% addressLines.forEach((line) => { %><%= line %><br><% }) %>
+        <% if (email) { %>E: <%= email %><% } %>
+    </p>
+    <p class="subject">
+        Sub: <strong>Ad-hoc appointment as <%= position %> for <%= fundingAgency %> Funded Research Project at IIT Bhilai.</strong>
+    </p>
+
+    <p style="margin-top: 10px;">Dear <strong><%= name %></strong>,</p>
+    <p>
+        With reference to your application, we are pleased to offer you a position of
+        <strong><%= position %></strong> on purely temporary contractual basis at IIT Bhilai on
+        the following terms and conditions:
+    </p>
+
+    <ol class="terms">
+        <li>
+            The engagement is for working as “<strong><%= position %></strong>” in the
+            <strong><%= fundingAgency %>-funded</strong> research project titled
+            <strong>“<%= projectTitle %>”</strong> at IIT Bhilai under <%= piName %><% if (piDesignation) { %>, <%= piDesignation %><% } %><% if (piDepartment) { %>, Department of <%= piDepartment %><% } %>
+            and you are expected to join within 15 days from the receipt of this letter.
+        </li>
+        <li>
+            Procedure prescribed for recruitment to regular posts has not been followed in this
+            engagement and therefore, it does not confer any right, implicit or explicit, to the
+            appointee for consideration for regularization or absorption against any post in IIT
+            Bhilai even if the engagement is extended beyond the initial tenure.
+        </li>
+        <li>
+            The engagement is for a total period of <strong><%= durationText %></strong> commencing
+            from the date of joining and co-terminus with the project, whichever is earlier. In
+            case, no communication regarding the extension of tenure is received on or before the
+            last working day of the current tenure, it will be deemed that the tenure has not been
+            extended and you will automatically stand relieved on the last working day of the
+            current tenure. The engagement may be further extended on the satisfactory performance
+            and on the need of the organization.
+        </li>
+        <li>
+            You will be paid a consolidated remuneration of <strong>Rs. <%= salaryText %>/- (Rupees
+            <%= salaryWords %>)</strong> per month. No other allowance shall be payable to you. In
+            case you are provided with the hostel/quarter accommodation, necessary deductions like
+            license fee, electricity and water charges, etc. will be made from the remuneration.
+            For this purpose, an undertaking in the prescribed proforma is to be submitted.
+        </li>
+        <li>
+            You shall not discontinue this engagement without seeking prior approval from the
+            Institute. In case you wish to discontinue the engagement, prior to completion of the
+            tenure, you must submit one-month prior notice indicating specific reasons for not
+            continuing or deposit one month’s consolidated remuneration in lieu of the notice
+            period. The engagement shall cease from the date stipulated by the Institute while
+            accepting the request for discontinuation. You may be discontinued from the engagement
+            by one- months’ notice or one month's consolidated remuneration in lieu thereof by the
+            Institute, without assigning any reason and you will have no right against IIT Bhilai
+            for the continuation of service in any circumstances.
+        </li>
+        <li>
+            You will not divulge any information relating to the work of IIT Bhilai that you may
+            come to know during the engagement with IIT Bhilai, to any party. You will have to sign
+            an <strong><em>“Intellectual Property Assignment and Confidentiality Agreement”</em></strong>
+            with the Institute in the prescribed format.
+        </li>
+        <li>
+            You will be governed by the Conduct Rules and any orders and rules in force from time to
+            time as applicable to the staff of IIT Bhilai.
+        </li>
+        <li>
+            Your last remuneration will be paid only after getting the ‘No Objection Certificate’/
+            ‘No Dues Form’ from all concerned in the Institute.
+        </li>
+        <li>
+            You will be entitled to <strong>2½ days of leave</strong> for each completed calendar
+            month of service as per leave rules applicable to the project staff. <em>Female
+            candidates will be entitled to Maternity leave as per IIT Bhilai norms, subject to the
+            condition that the duration of leave shall not have the effect of taking the tenure
+            beyond the tenure of employment.</em>
+        </li>
+        <li>You will not be entitled to any medical facilities.</li>
+        <li>
+            Your engagement is subject to the production of the following documents at your own
+            expense, at the time of reporting for duty:
+            <ol class="docs">
+                <li><strong>(a) Medical Certificate of health and physical fitness for the engagement
+                    to be obtained from the medical Officer or District Medical Officer or Civil
+                    Surgeon.</strong></li>
+                <li>(b) Documentary evidence in support of (1) date of birth, (2) attested copies of
+                    certificates of educational and technical qualification(s), and (3)
+                    experience/relieving certificate from the present employer, if any. All the
+                    original certificates should also be brought for verification.</li>
+                <li>(c) Three latest color photographs in stamp size.</li>
+                <li>(d) Character Certificate in the enclosed form.</li>
+                <li>(e) Marriage Declaration (form enclosed) if married.</li>
+                <li>(f) Declaration that you are not under bond or agreement or under obligations to
+                    serve the Central/ State Government / University or a Public Authority/
+                    Undertaking / Institution / Autonomous body.</li>
+                <li>(g) If belonging to SC/ST, a certificate in the enclosed form issued by a
+                    competent authority listed therein. The offer is provisional and is subject to
+                    the Caste / Tribe certificates being verified through proper channel and on the
+                    verification if it reveals that the claim to belong to Schedules Caste or
+                    Schedules Tribe as the case may be is found false, this offer will be withdrawn
+                    forthwith, without assigning any further reason and without prejudice to such
+                    further action as may be deemed fit under the provisions of the Indian Penal
+                    code for the production of false certificates.</li>
+            </ol>
+        </li>
+        <li>
+            If any declaration given or information furnished by you, is found to be incorrect or
+            not in order or if you are found to have willfully suppressed any information
+            considered material, by the Institute, the Institute reserves itself the right to
+            withdraw/cancel this offer at any time without prejudice to such other action as it may
+            deem necessary.
+        </li>
+        <li>
+            With regard to matters not specifically stated herein, the decision of the Director,
+            IIT Bhilai shall be final and binding.
+        </li>
+    </ol>
+
+    <p>
+        If the offer is acceptable to you, then please send your acceptance to us
+        <strong><em>within 10 days from the date of receipt of this offer</em></strong> and join the
+        institute as expected (within 15 days) but in any case, not later than 28 days from the
+        date of receipt of this offer. In case, your response is not received within the
+        stipulated time period, it will be presumed that you have rejected this offer.
+    </p>
+    <p>Looking forward to your valuable association.</p>
+
+    <div class="sign">
+        <p>(Deputy Registrar)</p>
+        <p>Research &amp; Development</p>
+    </div>
+
+    <div class="copy">
+        <p><strong>Copy to:</strong></p>
+        <ol>
+            <li>The Director, IIT Bhilai</li>
+            <li>The Registrar, IIT Bhilai</li>
+            <li>Administrative Advisor</li>
+            <li>PI through HoD,</li>
+            <li>Deputy Registrar (R&amp;D)</li>
+            <li>Deputy Registrar (Admin)</li>
+            <li>Personal File</li>
+        </ol>
+    </div>
+
+</body>
+
+</html>

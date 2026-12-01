@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { axiosInstance } from "../../config/api";
+import ListFilterBar from "../../components/ListFilterBar";
+import { matchesSearch } from "../../utils/listFilter";
 import {
   readPem,
   importPrivateKey,
@@ -178,7 +180,8 @@ function SettlementModal({ task, submitting, onClose, onConfirm }) {
 export default function RndOfferFundSettlement({ onChange, refreshKey = 0 }) {
   const [offers, setOffers] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [showSettled, setShowSettled] = useState(false);
+  const [filter, setFilter] = useState("open");
+  const [search, setSearch] = useState("");
   const [task, setTask] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -286,37 +289,55 @@ export default function RndOfferFundSettlement({ onChange, refreshKey = 0 }) {
     }
   };
 
-  const open = offers.filter((o) => !o.fundPosition.closed);
-  const settled = offers.filter((o) => o.fundPosition.closed);
-  const list = showSettled ? settled : open;
+  const STATUS_FILTERS = {
+    open: (o) => !o.fundPosition.closed,
+    action: (o) => needsFundSettlement(o),
+    waiting: (o) => !o.fundPosition.closed && !needsFundSettlement(o),
+    settled: (o) => o.fundPosition.closed,
+    all: () => true,
+  };
+  const filterButtons = [
+    { key: "open", label: "To Settle" },
+    { key: "action", label: "Action Needed" },
+    { key: "waiting", label: "Waiting for Candidates" },
+    { key: "settled", label: "Settled" },
+    { key: "all", label: "All" },
+  ].map((f) => ({ ...f, count: offers.filter(STATUS_FILTERS[f.key]).length }));
+
+  const statusOnly = offers.filter(STATUS_FILTERS[filter]);
+  const list = statusOnly.filter((o) =>
+    matchesSearch(search, [
+      o.signedPayload?.projectCode,
+      o.signedPayload?.projectTitle,
+      o.signedPayload?.piName,
+      o.signedPayload?.fundHead,
+      o.signedPayload?.position,
+      ...(o.fundPosition.candidates || []).flatMap((c) => [c.name, c.position]),
+      ...(o.signedPayload?.selectedCandidates || []).flatMap((c) => [c.name, c.position]),
+    ]),
+  );
 
   return (
     <div>
-      <div className="flex flex-wrap gap-3 mb-6">
-        {[
-          { key: false, label: `To Settle (${open.length})` },
-          { key: true, label: `Settled (${settled.length})` },
-        ].map((item) => (
-          <button
-            key={item.label}
-            onClick={() => setShowSettled(item.key)}
-            className={`px-5 py-2 rounded-lg font-medium transition ${
-              showSettled === item.key ? "bg-blue-600 text-white" : "bg-white border"
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
+      <ListFilterBar
+        filters={filterButtons}
+        filter={filter}
+        onFilter={setFilter}
+        search={search}
+        onSearch={setSearch}
+        placeholder="Search by project code, title, PI, candidate, position or head"
+        shown={list.length}
+        total={offers.length}
+      />
 
       {loading && <p className="text-gray-600">Loading...</p>}
 
       {!loading && list.length === 0 && (
         <div className="bg-white rounded-xl p-10 text-center shadow">
           <p className="text-gray-500">
-            {showSettled
-              ? "No settled offer letter funds yet."
-              : "No offer letter funds waiting to be settled."}
+            {filter === "open" && !search.trim()
+              ? "No offer letter funds waiting to be settled."
+              : "No results match your search/filter."}
           </p>
         </div>
       )}

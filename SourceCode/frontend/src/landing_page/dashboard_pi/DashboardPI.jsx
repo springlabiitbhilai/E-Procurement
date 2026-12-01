@@ -2,7 +2,7 @@ import { useNavigate } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 import { axiosInstance } from "../../config/api";
 import { CountBadge } from "../../components/PendingNotice";
-import { fundActivityFromOffers, isMoneyBack } from "../../utils/rndFundActivity";
+import { fundActivityAllProjects, isMoneyBack } from "../../utils/rndFundActivity";
 
 // A project counts as "newly approved" if the PI hasn't seen it on this
 // dashboard before AND it was approved within this many days.
@@ -99,7 +99,7 @@ export default function DashboardPI() {
         );
 
         // Money R&D gave back since the PI last looked (shown this visit)
-        const back = fundActivityFromOffers(offerRes.data.requests || []).filter(isMoneyBack);
+        const back = fundActivityAllProjects(offerRes.data.requests || []).filter(isMoneyBack);
         const seen = readSeen(seenFundKey);
         const fresh = back.filter((e) => !seen.includes(e.key) && isRecent(e.at));
         if (fresh.length) setMoneyBack(fresh);
@@ -268,22 +268,18 @@ export default function DashboardPI() {
       {/* R&D RETURNED MONEY */}
       {moneyBack.length > 0 && moneyBackOpen && (
         <div className="mb-6 flex items-start gap-4 rounded-2xl border border-green-300 bg-green-50 p-4 md:p-5 shadow-sm">
-          <div className="flex-1">
-            <p className="font-semibold text-green-900">
-              R&D returned {formatMoney(moneyBack.reduce((t, e) => t + e.amount, 0))} to your
-              project fund
-            </p>
-            <ul className="text-sm text-green-800 mt-1 space-y-0.5">
-              {moneyBack.map((e) => {
-                const project = projects.find(
-                  (p) => p.rndDecision?.signedPayload?.projectCode === e.projectCode,
-                );
-                return (
-                  <li key={e.key}>
-                    {formatMoney(e.amount)} to <b>{e.projectCode}</b> ({e.fundHead})
-                    {e.type === "REFUND" && e.candidateName && ` — ${e.candidateName} left early`}
-                    {" · "}
-                    {formatDate(e.at)}
+          {/* One block per project: a return belongs only to its own project */}
+          <div className="flex-1 space-y-3">
+            {[...new Set(moneyBack.map((e) => e.projectCode))].map((code) => {
+              const entries = moneyBack.filter((e) => e.projectCode === code);
+              const project = projects.find(
+                (p) => p.rndDecision?.signedPayload?.projectCode === code,
+              );
+              return (
+                <div key={code}>
+                  <p className="font-semibold text-green-900">
+                    R&D returned {formatMoney(entries.reduce((t, e) => t + e.amount, 0))} to
+                    project <b>{code}</b>
                     {project && (
                       <button
                         onClick={() => navigate(`/summary/${project._id}`)}
@@ -292,10 +288,20 @@ export default function DashboardPI() {
                         View
                       </button>
                     )}
-                  </li>
-                );
-              })}
-            </ul>
+                  </p>
+                  <ul className="text-sm text-green-800 mt-1 space-y-0.5">
+                    {entries.map((e) => (
+                      <li key={e.key}>
+                        {formatMoney(e.amount)} to {e.fundHead}
+                        {e.type === "REFUND" && e.candidateName && ` — ${e.candidateName} left early`}
+                        {" · "}
+                        {formatDate(e.at)}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
           </div>
           <button
             onClick={() => setMoneyBackOpen(false)}

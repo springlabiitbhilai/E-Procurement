@@ -5,6 +5,8 @@ import BackButton from "../../components/BackButton";
 import { STAGE_LABELS } from "../../utils/recruitmentWorkflow";
 import PreviousSignaturesCheck from "../../components/PreviousSignaturesCheck";
 import { usePreviousSignatureChecks } from "../../utils/useHistoryVerification";
+import ListFilterBar from "../../components/ListFilterBar";
+import { matchesSearch } from "../../utils/listFilter";
 
 // PI view of recruitment requests:
 // PI -> DRRD -> R&D -> DRRD -> DORD -> DRRD -> (PI + MEDIA CELL) -> PUBLISHED
@@ -195,9 +197,23 @@ const getBadgeColor = (label) => {
   }
 };
 
+// Status badge of a request (same rules as the card's badge)
+const badgeOf = (request) => {
+  const { stage } = request;
+  const rejected = stage === "SENT_TO_PI" && request.status === "Rejected";
+  if (stage === "PUBLISHED") return "Live on Website";
+  if (rejected) return "Rejected";
+  if (stage === "MEDIA_PUBLISH" || DISPATCHED.includes(stage)) return "Approved";
+  return "In Progress";
+};
+
+const STATUS_FILTERS = ["In Progress", "Approved", "Live on Website", "Rejected"];
+
 export default function MyRecruitmentRequests() {
   const navigate = useNavigate();
   const [requests, setRequests] = useState([]);
+  const [filter, setFilter] = useState("All");
+  const [search, setSearch] = useState("");
 
   // Phase 2: offer letter request per published advertisement
   // (recruitmentId -> request); a rejected one can be submitted again
@@ -290,6 +306,31 @@ export default function MyRecruitmentRequests() {
       draft: offerByAd[r._id]?.status === "Draft",
     }));
 
+  const filters = [
+    { key: "All", label: "All", count: requests.length },
+    ...STATUS_FILTERS.map((key) => ({
+      key,
+      label: key,
+      count: requests.filter((r) => badgeOf(r) === key).length,
+    })),
+  ];
+
+  const visibleRequests = requests.filter((r) => {
+    if (filter !== "All" && badgeOf(r) !== filter) return false;
+    const sp = r.signedPayload || {};
+    return matchesSearch(search, [
+      sp.projectTitle,
+      sp.projectCode,
+      sp.fundHead,
+      sp.piName,
+      sp.department,
+      sp.piDepartment,
+      ...(sp.positions || []).map((p) => p.positionName),
+      badgeOf(r),
+      STAGE_TEXT[r.stage] || STAGE_LABELS[r.stage] || r.stage,
+    ]);
+  });
+
   return (
     <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6 md:p-8">
       <BackButton />
@@ -352,8 +393,27 @@ export default function MyRecruitmentRequests() {
         </div>
       )}
 
+      {requests.length > 0 && (
+        <ListFilterBar
+          filters={filters}
+          filter={filter}
+          onFilter={setFilter}
+          search={search}
+          onSearch={setSearch}
+          placeholder="Search by project, code, position, head or status"
+          shown={visibleRequests.length}
+          total={requests.length}
+        />
+      )}
+
+      {requests.length > 0 && visibleRequests.length === 0 && (
+        <div className="bg-white rounded-xl p-10 text-center shadow">
+          <p className="text-gray-500">No results match your search/filter.</p>
+        </div>
+      )}
+
       <div className="grid gap-6">
-        {requests.map((request) => {
+        {visibleRequests.map((request) => {
           const stage = request.stage;
 
           const dispatched = DISPATCHED.includes(stage);

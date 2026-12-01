@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { axiosInstance } from "../../config/api";
 import { Link } from "react-router-dom";
 import BackButton from "../../components/BackButton";
+import ListFilterBar from "../../components/ListFilterBar";
+import { matchesSearch } from "../../utils/listFilter";
 
 const STEPS = ["1. PI Submitted", "2. R&D Review", "3. Decision"];
 
@@ -57,9 +59,14 @@ const stepClass = (index, current, status) => {
   return `${base} bg-gray-100 text-gray-500`;
 };
 
+const statusOf = (project) =>
+  (project.piSubmission?.status || "PENDING").toUpperCase();
+
 export default function ProjectRegistrationStatus() {
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState("ALL");
+  const [search, setSearch] = useState("");
 
   useEffect(() => {
     fetchProjects();
@@ -76,6 +83,28 @@ export default function ProjectRegistrationStatus() {
     }
   };
 
+  const count = (status) => projects.filter((p) => statusOf(p) === status).length;
+  const filters = [
+    { key: "ALL", label: "All", count: projects.length },
+    { key: "PENDING", label: "In Progress", count: count("PENDING") },
+    { key: "APPROVED", label: "Approved", count: count("APPROVED") },
+    { key: "REJECTED", label: "Rejected", count: count("REJECTED") },
+  ];
+
+  const visibleProjects = projects.filter((project) => {
+    const status = statusOf(project);
+    if (filter !== "ALL" && status !== filter) return false;
+    const payload = project.piSubmission?.signedPayload || {};
+    return matchesSearch(search, [
+      payload.title,
+      payload.department,
+      payload.piName,
+      payload.bankTransactionId,
+      project.rndDecision?.signedPayload?.projectCode,
+      getProgress(status).badge,
+    ]);
+  });
+
   return (
     <div className="min-h-screen bg-[#d6e3da] p-4 sm:p-6 md:p-8">
       <BackButton />
@@ -91,10 +120,29 @@ export default function ProjectRegistrationStatus() {
         </div>
       )}
 
+      {!loading && projects.length > 0 && (
+        <ListFilterBar
+          filters={filters}
+          filter={filter}
+          onFilter={setFilter}
+          search={search}
+          onSearch={setSearch}
+          placeholder="Search by title, project code, department or PI"
+          shown={visibleProjects.length}
+          total={projects.length}
+        />
+      )}
+
+      {!loading && projects.length > 0 && visibleProjects.length === 0 && (
+        <div className="bg-white rounded-2xl p-10 text-center shadow">
+          <p className="text-gray-500">No results match your search/filter.</p>
+        </div>
+      )}
+
       <div className="grid gap-6">
-        {projects.map((project) => {
+        {visibleProjects.map((project) => {
           const payload = project.piSubmission?.signedPayload || {};
-          const status = (project.piSubmission?.status || "PENDING").toUpperCase();
+          const status = statusOf(project);
           const decision = project.rndDecision || {};
           const progress = getProgress(status);
 

@@ -113,3 +113,15 @@ export const returnFundBody = Joi.object({
 
 // Candidate left early: same shape as a deduction
 export const refundFundBody = deductFundBody;
+
+// Offer letters (R&D)
+export const previewLetterBody = Joi.object({
+  candidateIndex: Joi.number().integer().min(0).max(1000).required(),
+  serial: Joi.number().integer().min(1).max(999999).required(),
+  address: Joi.string().trim().min(1).max(400).required(),
+});
+
+export const letterParams = Joi.object({
+  id: objectId.required(),
+  index: Joi.number().integer().min(0).max(1000).required(),
+});

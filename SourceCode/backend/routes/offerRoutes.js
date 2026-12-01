@@ -15,6 +15,8 @@ import {
   deductFundBody,
   returnFundBody,
   refundFundBody,
+  previewLetterBody,
+  letterParams,
 } from "../validators/offerSchemas.js";
 
 import {
@@ -31,6 +33,9 @@ import {
   deductCandidateFund,
   returnFundToPI,
   refundCandidateFund,
+  getNextLetterNumber,
+  previewOfferLetter,
+  downloadOfferLetter,
   verifyOfferHistoryRoute,
 } from "../controllers/offerDeskController.js";
 
@@ -117,6 +122,27 @@ router.put(
   auth(["RND"]),
   validate({ params: idParams, body: refundFundBody }),
   refundCandidateFund,
+);
+
+// ---------- Offer letters (R&D) ----------
+
+// Next free letter number of this financial year (R&D may change it)
+router.get("/letter-numbers/next", auth(["RND"]), getNextLetterNumber);
+
+// Preview one candidate's letter before issuing
+router.post(
+  "/:id/offer-letter/preview",
+  auth(["RND"]),
+  validate({ params: idParams, body: previewLetterBody }),
+  previewOfferLetter,
+);
+
+// Issued letter of one candidate
+router.get(
+  "/:id/offer-letter/:index",
+  auth(["RND"]),
+  validate({ params: letterParams }),
+  downloadOfferLetter,
 );
 
 // Everyone involved: re-verify every signed step
