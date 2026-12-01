@@ -1,3 +1,4 @@
+import { saveFile } from "../../utils/downloadFile";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { axiosInstance } from "../../config/api";
@@ -647,10 +648,10 @@ export default function OfferLetterRequestForm() {
         setMomDownloadedAt(new Date().toISOString());
       }
 
-      const url = URL.createObjectURL(
-        new Blob([res.data], { type: "application/pdf" }),
+      saveFile(
+        res.data,
+        `${doc === "mom" ? "MoM" : "Offer-Request-Letter"}-${payload.projectCode || "draft"}`,
       );
-      window.open(url, "_blank", "noopener,noreferrer");
     } catch (err) {
       console.error(err);
       // Error responses come back as a Blob because of responseType

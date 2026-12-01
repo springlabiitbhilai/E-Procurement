@@ -1,3 +1,4 @@
+import { saveFile } from "../../utils/downloadFile";
 import { useNavigate, useParams } from "react-router-dom";
 import { useEffect, useState } from "react";
 import BackButton from "../../components/BackButton";
@@ -191,13 +192,10 @@ export default function ProjectSummary() {
         responseType: "blob",
       });
 
-      const blob = new Blob([res.data], {
-        type: "application/pdf",
-      });
-
-      const fileURL = window.URL.createObjectURL(blob);
-
-      window.open(fileURL, "_blank", "noopener,noreferrer");
+      saveFile(
+        res.data,
+        `Sanction-Order-${rndPayload?.projectCode || project.piSubmission?.signedPayload?.title || "project"}`,
+      );
     } catch (err) {
       if (err.response?.status === 400) {
         alert("⚠ FILE INTEGRITY COMPROMISED!");

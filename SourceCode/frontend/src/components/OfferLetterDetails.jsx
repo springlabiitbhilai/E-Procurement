@@ -1,3 +1,4 @@
+import { saveFile } from "../utils/downloadFile";
 import { axiosInstance } from "../config/api";
 import { checkLetterInputs } from "../utils/offerLetters";
 
@@ -12,10 +13,9 @@ import { checkLetterInputs } from "../utils/offerLetters";
 
 // Opens a PDF the API returns (the login token is sent, so a plain link
 // would not work)
-const openPdf = async (request) => {
+const openPdf = async (request, filename) => {
   const res = await request({ responseType: "blob" });
-  const url = window.URL.createObjectURL(new Blob([res.data], { type: "application/pdf" }));
-  window.open(url, "_blank");
+  saveFile(res.data, filename);
 };
 
 // Error text from a blob response
@@ -47,6 +47,7 @@ export function OfferLetterForm({ offer, prefix, letters, onChange }) {
           },
           config,
         ),
+        `Offer-Letter-Preview-${name || letter.candidateIndex + 1}`,
       );
     } catch (err) {
       console.error(err);
@@ -125,6 +126,7 @@ export function IssuedOfferLetters({ offer }) {
     try {
       await openPdf((config) =>
         axiosInstance.get(`/api/offers/${offer._id}/offer-letter/${letter.candidateIndex}`, config),
+        `Offer-Letter-${letter.letterNo}-${candidates[letter.candidateIndex]?.name || ""}`,
       );
     } catch (err) {
       console.error(err);
