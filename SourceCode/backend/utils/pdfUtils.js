@@ -342,3 +342,26 @@ export const renderPdf = async (browser, templateName, data, logos) => {
     await page.close();
   }
 };
+
+// Diagnostic for GET /health/pdf: tries each step of PDF generation and
+// reports which one failed, so a production problem can be seen directly.
+export const pdfSelfTest = async () => {
+  const started = Date.now();
+  let step = "prepare Chrome";
+  try {
+    await ensureChrome();
+    step = "start Chrome";
+    const browser = await launchBrowser();
+    try {
+      step = "render PDF";
+      const page = await browser.newPage();
+      await page.setContent("<p>PDF self-test</p>");
+      const pdf = await page.pdf({ format: "A4" });
+      return { ok: true, bytes: pdf.length, ms: Date.now() - started };
+    } finally {
+      await browser.close();
+    }
+  } catch (error) {
+    return { ok: false, failedAt: step, error: error.message, ms: Date.now() - started };
+  }
+};

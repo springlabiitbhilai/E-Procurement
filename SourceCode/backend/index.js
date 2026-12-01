@@ -1,3 +1,5 @@
+import rateLimit from "express-rate-limit";
+import { pdfSelfTest } from "./utils/pdfUtils.js";
 import express from "express";
 import { env } from "./config/env.js";
 import connectDB from "./db.js";
@@ -34,6 +36,16 @@ app.use(blockOperatorInjection);
 app.get("/", (req, res) => {
   res.json({ status: "ok", message: "E-Procura backend is running" });
 });
+
+// PDF generator self-test (diagnostic; at most 3 per minute per IP)
+app.get(
+  "/health/pdf",
+  rateLimit({ windowMs: 60_000, limit: 3, standardHeaders: true, legacyHeaders: false }),
+  async (req, res) => {
+    const result = await pdfSelfTest();
+    res.status(result.ok ? 200 : 500).json(result);
+  },
+);
 
 // Signup, login, logout, key registration (/api/signup, /api/login ...)
 app.use("/api", authRoutes);
