@@ -241,7 +241,26 @@ const ensureChrome = () => {
 // Chrome is used.
 const USE_BUNDLED_CHROMIUM = Boolean(process.env.RENDER) && process.platform === "linux";
 
-if (!USE_BUNDLED_CHROMIUM) {
+// Unpack the bundled Chromium only once and share the result. Two requests
+// unpacking at the same time make one of them start the file while it is
+// still being written ("spawn ETXTBSY").
+let bundledPath = null;
+const bundledExecutable = () => {
+  if (!bundledPath) {
+    chromium.setGraphicsMode = false; // PDFs need no GPU
+    bundledPath = chromium.executablePath().catch((error) => {
+      bundledPath = null;
+      throw error;
+    });
+  }
+  return bundledPath;
+};
+
+if (USE_BUNDLED_CHROMIUM) {
+  bundledExecutable().catch((error) =>
+    console.error("Could not unpack Chromium for PDFs:", error.message),
+  );
+} else {
   ensureChrome().catch((error) =>
     console.error("Could not prepare Chrome for PDFs:", error.message),
   );
@@ -249,9 +268,8 @@ if (!USE_BUNDLED_CHROMIUM) {
 
 const launchOptions = async () => {
   if (USE_BUNDLED_CHROMIUM) {
-    chromium.setGraphicsMode = false; // PDFs need no GPU
     return {
-      executablePath: await chromium.executablePath(),
+      executablePath: await bundledExecutable(),
       args: puppeteer.defaultArgs({ args: chromium.args, headless: "shell" }),
       headless: "shell",
       timeout: 60_000,
@@ -305,7 +323,14 @@ export const launchBrowser = async () => {
     // Never let a request hang: give up after 90 s with a clear error
     let timer;
     const browser = await Promise.race([
-      launchOptions().then((options) => puppeteer.launch(options)),
+      launchOptions().then((options) =>
+        // the freshly unpacked file can still be busy for a moment: retry once
+        puppeteer.launch(options).catch(async (error) => {
+          if (!String(error.message).includes("ETXTBSY")) throw error;
+          await new Promise((r) => setTimeout(r, 1500));
+          return puppeteer.launch(options);
+        }),
+      ),
       new Promise((_, reject) => {
         timer = setTimeout(
           () => reject(new Error("Starting the PDF browser took longer than 90 seconds")),
