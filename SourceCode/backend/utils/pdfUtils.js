@@ -302,7 +302,17 @@ export const launchBrowser = async () => {
   await acquire();
 
   try {
-    const browser = await puppeteer.launch(await launchOptions());
+    // Never let a request hang: give up after 90 s with a clear error
+    let timer;
+    const browser = await Promise.race([
+      launchOptions().then((options) => puppeteer.launch(options)),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Starting the PDF browser took longer than 90 seconds")),
+          90_000,
+        );
+      }),
+    ]).finally(() => clearTimeout(timer));
 
     // the slot is given back when the browser is closed (once)
     const close = browser.close.bind(browser);
@@ -364,17 +374,20 @@ export const renderPdf = async (browser, templateName, data, logos) => {
 // reports which one failed, so a production problem can be seen directly.
 export const pdfSelfTest = async () => {
   const started = Date.now();
-  let step = "prepare Chrome";
+  let step = "start Chrome";
   try {
-    await ensureChrome();
-    step = "start Chrome";
     const browser = await launchBrowser();
     try {
       step = "render PDF";
       const page = await browser.newPage();
       await page.setContent("<p>PDF self-test</p>");
       const pdf = await page.pdf({ format: "A4" });
-      return { ok: true, bytes: pdf.length, ms: Date.now() - started };
+      return {
+        ok: true,
+        bytes: pdf.length,
+        ms: Date.now() - started,
+        browser: USE_BUNDLED_CHROMIUM ? "bundled chromium" : "puppeteer chrome",
+      };
     } finally {
       await browser.close();
     }
