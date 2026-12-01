@@ -5,6 +5,7 @@ import path from "path";
 import fs from "fs";
 import puppeteer from "puppeteer";
 import { install, Browser } from "@puppeteer/browsers";
+import chromium from "@sparticuz/chromium";
 import { fileURLToPath } from "url";
 import { env } from "../config/env.js";
 
@@ -234,9 +235,37 @@ const ensureChrome = () => {
 
 // Start the download (if needed) as soon as the server boots, so the first
 // PDF request doesn't have to wait for it.
-ensureChrome().catch((error) =>
-  console.error("Could not prepare Chrome for PDFs:", error.message),
-);
+// On Render (Linux) use the Chromium bundled in @sparticuz/chromium: it comes
+// with `npm install`, so nothing is downloaded while the server runs (the
+// runtime download never finished there). Locally the normal puppeteer
+// Chrome is used.
+const USE_BUNDLED_CHROMIUM = Boolean(process.env.RENDER) && process.platform === "linux";
+
+if (!USE_BUNDLED_CHROMIUM) {
+  ensureChrome().catch((error) =>
+    console.error("Could not prepare Chrome for PDFs:", error.message),
+  );
+}
+
+const launchOptions = async () => {
+  if (USE_BUNDLED_CHROMIUM) {
+    chromium.setGraphicsMode = false; // PDFs need no GPU
+    return {
+      executablePath: await chromium.executablePath(),
+      args: puppeteer.defaultArgs({ args: chromium.args, headless: "shell" }),
+      headless: "shell",
+      timeout: 60_000,
+    };
+  }
+
+  const args = [];
+  // Chromium refuses to start as root (Docker, some hosts) unless the
+  // sandbox is off. Only switch it off when the host needs it.
+  if (env.PUPPETEER_NO_SANDBOX) {
+    args.push("--no-sandbox", "--disable-setuid-sandbox");
+  }
+  return { executablePath: await ensureChrome(), headless: true, args, timeout: 60_000 };
+};
 
 // ======================================
 // At most MAX_BROWSERS Chromium processes run at once. Each one needs a few
@@ -273,19 +302,7 @@ export const launchBrowser = async () => {
   await acquire();
 
   try {
-    const args = [];
-
-    // Chromium refuses to start as root (Docker, some hosts) unless the
-    // sandbox is off. Only switch it off when the host needs it.
-    if (env.PUPPETEER_NO_SANDBOX) {
-      args.push("--no-sandbox", "--disable-setuid-sandbox");
-    }
-
-    const browser = await puppeteer.launch({
-      executablePath: await ensureChrome(),
-      headless: true,
-      args,
-    });
+    const browser = await puppeteer.launch(await launchOptions());
 
     // the slot is given back when the browser is closed (once)
     const close = browser.close.bind(browser);
