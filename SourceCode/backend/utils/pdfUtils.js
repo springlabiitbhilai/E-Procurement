@@ -199,15 +199,28 @@ const ensureChrome = () => {
 
   if (!chromeReady) {
     // .../<cacheDir>/chrome/<platform>-<buildId>/...
-    const match = executablePath.match(/^(.*)[\\/]chrome[\\/][^\\/]+?-([\d.]+)[\\/]/);
+    // .../<cacheDir>/chrome/<platform>-<buildId>/chrome-<platform>/chrome
+    const match = executablePath.match(/^((.*)[\\/]chrome[\\/][^\\/]+?-([\d.]+))[\\/]/);
     if (!match) {
       return Promise.reject(new Error(`Chrome not found at ${executablePath}`));
     }
-    const [, cacheDir, buildId] = match;
+    const [, browserDir, cacheDir, buildId] = match;
+
+    // A half-finished download (interrupted build or restart) leaves the
+    // folder without the executable, and the installer refuses to touch an
+    // existing folder. Remove it so the download can start clean.
+    if (fs.existsSync(browserDir)) {
+      console.log(`Removing incomplete Chrome download at ${browserDir}`);
+      fs.rmSync(browserDir, { recursive: true, force: true });
+    }
+
     console.log(`Chrome missing, downloading build ${buildId} to ${cacheDir} ...`);
 
     chromeReady = install({ browser: Browser.CHROME, buildId, cacheDir })
       .then(() => {
+        if (!fs.existsSync(executablePath)) {
+          throw new Error(`Chrome download finished but ${executablePath} is missing`);
+        }
         console.log("Chrome downloaded.");
         return executablePath;
       })
