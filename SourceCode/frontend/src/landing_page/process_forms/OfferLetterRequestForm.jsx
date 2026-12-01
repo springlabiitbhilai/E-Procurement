@@ -106,24 +106,22 @@ const formatDateTime = (value) =>
     : "";
 
 const isEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
-const isPhone = (value) => /^\+?[0-9\s-]{7,15}$/.test(value.trim());
+// 10-digit Indian mobile number (starts with 6-9)
+const isPhone = (value) => /^[6-9]\d{9}$/.test(value.trim());
 // Letters, spaces, dots, apostrophes and hyphens (e.g. "Dr. A. K. D'Souza")
 const isName = (value) => /^[A-Za-z][A-Za-z .'-]*$/.test(value.trim());
 
 // Case/space-insensitive key for comparing names
 const nameKey = (value) => value.trim().replace(/\s+/g, " ").toLowerCase();
 
-// First value that appears more than once (compared by nameKey), or null
-const findDuplicate = (values) => {
-  const seen = new Set();
-  for (const v of values) {
+// How many times each name occurs (by nameKey). Two candidates may share a
+// name, so lists are compared by counts, not as sets.
+const countNames = (values) =>
+  values.reduce((counts, v) => {
     const k = nameKey(v);
-    if (!k) continue;
-    if (seen.has(k)) return v.trim();
-    seen.add(k);
-  }
-  return null;
-};
+    if (k) counts.set(k, (counts.get(k) || 0) + 1);
+    return counts;
+  }, new Map());
 
 // Today as YYYY-MM-DD in local time (same format as <input type="date">)
 const todayISO = () => new Date().toLocaleDateString("en-CA");
@@ -366,10 +364,12 @@ export default function OfferLetterRequestForm() {
       e.committee = "Add at least one committee member besides the Chair";
     }
 
-    // ----- Meeting -----
+    // ----- Meeting (held on or after the interview) -----
     if (!form.meetingDate) e.meetingDate = "Enter the meeting date";
     else if (form.meetingDate > today)
       e.meetingDate = "Meeting date cannot be in the future";
+    else if (form.interviewDate && form.meetingDate < form.interviewDate)
+      e.meetingDate = "Meeting must be on or after the interview date";
     if (!form.meetingTimeFrom || !form.meetingTimeTo) {
       e.meetingTime = "Enter the meeting start and end time";
     } else if (form.meetingTimeTo <= form.meetingTimeFrom) {
@@ -379,13 +379,10 @@ export default function OfferLetterRequestForm() {
     else if (form.meetingVenue.trim().length < MIN_VENUE_LENGTH)
       e.meetingVenue = "Venue is too short";
 
-    // ----- Interview (held on or before the committee meeting) -----
+    // ----- Interview (comes first, then the committee meeting) -----
     if (!form.interviewDate) e.interviewDate = "Enter the interview date";
     else if (form.interviewDate > today)
       e.interviewDate = "Interview date cannot be in the future";
-    else if (form.meetingDate && form.interviewDate > form.meetingDate) {
-      e.interviewDate = "Interview must be on or before the meeting date";
-    }
     if (!form.interviewTimeFrom || !form.interviewTimeTo) {
       e.interviewTime = "Enter the interview start and end time";
     } else if (form.interviewTimeTo <= form.interviewTimeFrom) {
@@ -397,27 +394,31 @@ export default function OfferLetterRequestForm() {
       e.interviewVenue = "Venue is too short";
 
     // ----- Applied / appeared lists -----
-    const appliedKeys = new Set(applied.map(nameKey));
-    const appearedKeys = new Set(appeared.map(nameKey));
+    // Two candidates may have the same name, so names may repeat; a name
+    // just can't appear (or be selected) more times than it was applied
+    // (or appeared).
+    const appliedCounts = countNames(applied);
+    const appearedCounts = countNames(appeared);
 
-    const dupApplied = findDuplicate(applied);
     if (!applied.length) e.applied = "Add the candidates who applied";
-    else if (dupApplied) e.applied = `"${dupApplied}" is listed more than once`;
 
-    const dupAppeared = findDuplicate(appeared);
-    const notApplied = appeared.find((n) => !appliedKeys.has(nameKey(n)));
+    const notApplied = appeared.find((n) => !appliedCounts.has(nameKey(n)));
+    const tooOften = [...appearedCounts].find(
+      ([k, n]) => n > (appliedCounts.get(k) || 0),
+    );
     if (!appeared.length) {
       e.appeared = "Add the candidates who appeared";
     } else if (appeared.length > applied.length) {
       e.appeared = "More candidates appeared than applied";
-    } else if (dupAppeared) {
-      e.appeared = `"${dupAppeared}" is listed more than once`;
     } else if (notApplied) {
       e.appeared = `"${notApplied}" is not in the applied list`;
+    } else if (tooOften) {
+      const name = appeared.find((n) => nameKey(n) === tooOften[0]);
+      e.appeared = `"${name}" is listed more times than in the applied list`;
     }
 
     // ----- Selected candidates -----
-    const seenSelected = new Set();
+    const selectedCounts = new Map();
     const seenEmails = new Set();
     selected.forEach((c, i) => {
       const key = (field) => `cand.${i}.${field}`;
@@ -427,15 +428,17 @@ export default function OfferLetterRequestForm() {
         (p) => p.positionName === c.position,
       );
 
-      if (!k) e[key("name")] = "Enter the name";
+      const timesSelected = (selectedCounts.get(k) || 0) + 1;
+      if (k) selectedCounts.set(k, timesSelected);
+
+      if (!k) e[key("name")] = "Choose the candidate";
       else if (!isName(c.name))
         e[key("name")] = "Name can contain letters, spaces and . ' - only";
-      else if (seenSelected.has(k))
-        e[key("name")] = "This candidate is already selected";
-      else if (appeared.length && !appearedKeys.has(k)) {
+      else if (appeared.length && !appearedCounts.has(k)) {
         e[key("name")] = "Candidate is not in the appeared list";
+      } else if (appeared.length && timesSelected > appearedCounts.get(k)) {
+        e[key("name")] = "This candidate is already selected";
       }
-      if (k) seenSelected.add(k);
 
       if (!c.position) e[key("position")] = "Choose the position";
 
@@ -459,7 +462,7 @@ export default function OfferLetterRequestForm() {
       if (email) seenEmails.add(email);
 
       if (!isPhone(c.contact))
-        e[key("contact")] = "Enter a valid contact number";
+        e[key("contact")] = "Enter a 10-digit mobile number";
     });
 
     if (appeared.length && selected.length > appeared.length) {
@@ -747,6 +750,43 @@ export default function OfferLetterRequestForm() {
   }
 
   const ad = advertisement;
+
+  // Choices for a selected candidate's name: everyone who appeared, once
+  // per name. A name is "taken" when the other selected candidates already
+  // use it as many times as it appeared (two people can share a name).
+  const nameOptions = (index) => {
+    const counts = countNames(appeared);
+    const usedElsewhere = countNames(
+      selected.filter((_, i) => i !== index).map((c) => c.name),
+    );
+    const options = [...counts].map(([key, count]) => ({
+      key,
+      count,
+      name: appeared.find((n) => nameKey(n) === key).trim(),
+      taken: (usedElsewhere.get(key) || 0) >= count,
+    }));
+    // keep a name saved earlier visible even if it is no longer in the list
+    const current = selected[index]?.name?.trim();
+    if (current && !counts.has(nameKey(current))) {
+      options.unshift({ key: `saved:${current}`, name: current, count: 1, taken: false });
+    }
+    return options;
+  };
+
+  // Values filled in automatically (from the advertisement) get this tint
+  const autoFilledClass = `${readOnlyClass.replace(
+    "border-gray-200 bg-gray-50 text-gray-600",
+    "",
+  )} border-sky-300 bg-sky-50 text-sky-900`;
+  const autoEditableClass = (error) =>
+    error ? inputClass(error) : `${inputClass(false)} !bg-sky-50 !border-sky-300`;
+  const isFromAd = (member) =>
+    Boolean(member.trim()) &&
+    (ad?.committeeMembers || []).some((m) => nameKey(m || "") === nameKey(member));
+  const isAdvertisedDuration = (c) => {
+    const p = ad?.positions?.find((x) => x.positionName === c.position);
+    return Boolean(p) && String(p.durationValue) === String(c.durationValue) && p.durationUnit === c.durationUnit;
+  };
   const keyInfo = KEY_STATUS[keyStatus];
 
   return (
@@ -789,12 +829,17 @@ export default function OfferLetterRequestForm() {
       />
 
       <form onSubmit={handleSubmit} noValidate className="space-y-6">
+        <p className="flex items-center gap-2 text-sm text-gray-600">
+          <span className="inline-block h-4 w-6 rounded border border-sky-300 bg-sky-50" />
+          Blue fields are filled in automatically from the advertisement. Editable ones can still be changed.
+        </p>
+
         {/* PROJECT (from the published advertisement) */}
         <Section
           title="Project Details"
           description="From the published advertisement"
         >
-          <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-4">
+          <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-4 rounded-lg border border-sky-300 bg-sky-50 p-4">
             {[
               ["Project Code", ad.projectCode],
               ["Project Topic", ad.projectTitle, "sm:col-span-2"],
@@ -848,8 +893,10 @@ export default function OfferLetterRequestForm() {
                   onChange={(e) => updateCommittee(index, e.target.value)}
                   className={
                     index === 0
-                      ? readOnlyClass
-                      : inputClass(errors[`committee.${index}`])
+                      ? autoFilledClass
+                      : isFromAd(member)
+                        ? autoEditableClass(errors[`committee.${index}`])
+                        : inputClass(errors[`committee.${index}`])
                   }
                 />
                 {index === 0 && (
@@ -890,62 +937,17 @@ export default function OfferLetterRequestForm() {
 
         {/* MEETING + INTERVIEW */}
         <Section
-          title="Meeting & Interview"
-          description="When and where the committee met and interviewed"
+          title="Interview & Meeting"
+          description="When and where the candidates were interviewed, then when the committee met"
         >
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <Label htmlFor="of-meetingDate">Meeting Date</Label>
-              <input
-                id="of-meetingDate"
-                type="date"
-                name="meetingDate"
-                max={todayISO()}
-                value={form.meetingDate}
-                onChange={handleChange}
-                onClick={openPicker}
-                className={`${inputClass(errors.meetingDate)} cursor-pointer`}
-              />
-              <FieldError message={errors.meetingDate} />
-            </div>
-
-            <div>
-              <p className="block text-sm font-medium mb-1 text-gray-700">
-                Meeting Time
-              </p>
-              <TimeRange
-                idPrefix="of-meetingTime"
-                from={form.meetingTimeFrom}
-                to={form.meetingTimeTo}
-                fromName="meetingTimeFrom"
-                toName="meetingTimeTo"
-                error={errors.meetingTime}
-                onChange={handleChange}
-              />
-              <FieldError message={errors.meetingTime} />
-            </div>
-
-            <div className="md:col-span-2">
-              <Label htmlFor="of-meetingVenue">Meeting Venue</Label>
-              <input
-                id="of-meetingVenue"
-                type="text"
-                name="meetingVenue"
-                placeholder="e.g. 112, ED1, IIT Bhilai"
-                value={form.meetingVenue}
-                onChange={handleChange}
-                className={inputClass(errors.meetingVenue)}
-              />
-              <FieldError message={errors.meetingVenue} />
-            </div>
-
             <div>
               <Label htmlFor="of-interviewDate">Date of Interview</Label>
               <input
                 id="of-interviewDate"
                 type="date"
                 name="interviewDate"
-                max={form.meetingDate || todayISO()}
+                max={todayISO()}
                 value={form.interviewDate}
                 onChange={handleChange}
                 onClick={openPicker}
@@ -999,6 +1001,58 @@ export default function OfferLetterRequestForm() {
                 onChange={handleChange}
               />
               <FieldError message={errors.interviewTime} />
+            </div>
+
+            <div className="md:col-span-2 border-t border-gray-200 pt-4">
+              <p className="text-sm font-semibold text-[#124559]">
+                Committee meeting
+              </p>
+            </div>
+
+            <div>
+              <Label htmlFor="of-meetingDate">Meeting Date</Label>
+              <input
+                id="of-meetingDate"
+                type="date"
+                name="meetingDate"
+                min={form.interviewDate || undefined}
+                max={todayISO()}
+                value={form.meetingDate}
+                onChange={handleChange}
+                onClick={openPicker}
+                className={`${inputClass(errors.meetingDate)} cursor-pointer`}
+              />
+              <FieldError message={errors.meetingDate} />
+            </div>
+
+            <div>
+              <p className="block text-sm font-medium mb-1 text-gray-700">
+                Meeting Time
+              </p>
+              <TimeRange
+                idPrefix="of-meetingTime"
+                from={form.meetingTimeFrom}
+                to={form.meetingTimeTo}
+                fromName="meetingTimeFrom"
+                toName="meetingTimeTo"
+                error={errors.meetingTime}
+                onChange={handleChange}
+              />
+              <FieldError message={errors.meetingTime} />
+            </div>
+
+            <div className="md:col-span-2">
+              <Label htmlFor="of-meetingVenue">Meeting Venue</Label>
+              <input
+                id="of-meetingVenue"
+                type="text"
+                name="meetingVenue"
+                placeholder="e.g. 112, ED1, IIT Bhilai"
+                value={form.meetingVenue}
+                onChange={handleChange}
+                className={inputClass(errors.meetingVenue)}
+              />
+              <FieldError message={errors.meetingVenue} />
             </div>
           </div>
         </Section>
@@ -1066,12 +1120,11 @@ export default function OfferLetterRequestForm() {
           </div>
           <FieldError message={errors.posts} />
 
-          {/* Suggestions so selected names match the appeared list exactly */}
-          <datalist id="of-appeared-names">
-            {appeared.map((name) => (
-              <option key={name} value={name} />
-            ))}
-          </datalist>
+          {appeared.length === 0 && (
+            <p className="mt-3 text-sm text-amber-700">
+              Fill in "Appeared for interview" above to choose the selected candidates.
+            </p>
+          )}
 
           <div className="mt-4">
             {selected.map((c, index) => {
@@ -1114,17 +1167,23 @@ export default function OfferLetterRequestForm() {
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div>
                       <Label htmlFor={`of-c${index}-name`}>Name</Label>
-                      <input
+                      <select
                         id={`of-c${index}-name`}
-                        type="text"
-                        list="of-appeared-names"
-                        placeholder="Pick from the appeared list"
                         value={c.name}
                         onChange={(e) =>
                           updateCandidate(index, { name: e.target.value })
                         }
                         className={inputClass(err("name"))}
-                      />
+                      >
+                        <option value="">Select candidate</option>
+                        {nameOptions(index).map((o) => (
+                          <option key={o.key} value={o.name} disabled={o.taken}>
+                            {o.name}
+                            {o.count > 1 ? ` (${o.count} candidates)` : ""}
+                            {o.taken ? " — already selected" : ""}
+                          </option>
+                        ))}
+                      </select>
                       <FieldError message={err("name")} />
                     </div>
 
@@ -1190,7 +1249,11 @@ export default function OfferLetterRequestForm() {
                               durationValue: e.target.value,
                             })
                           }
-                          className={inputClass(err("duration"))}
+                          className={
+                            isAdvertisedDuration(c)
+                              ? autoEditableClass(err("duration"))
+                              : inputClass(err("duration"))
+                          }
                         />
                         <select
                           aria-label="Duration unit"
@@ -1227,13 +1290,19 @@ export default function OfferLetterRequestForm() {
                     </div>
 
                     <div>
-                      <Label htmlFor={`of-c${index}-contact`}>Contact No</Label>
+                      <Label htmlFor={`of-c${index}-contact`}>Mobile No</Label>
                       <input
                         id={`of-c${index}-contact`}
                         type="tel"
+                        inputMode="numeric"
+                        maxLength={10}
+                        placeholder="10-digit mobile number"
                         value={c.contact}
                         onChange={(e) =>
-                          updateCandidate(index, { contact: e.target.value })
+                          // digits only, at most 10
+                          updateCandidate(index, {
+                            contact: e.target.value.replace(/\D/g, "").slice(0, 10),
+                          })
                         }
                         className={inputClass(err("contact"))}
                       />

@@ -189,7 +189,8 @@ const getDeanName = async () => {
 // ---------- Validation ----------
 
 const isEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || "").trim());
-const isPhone = (value) => /^\+?[0-9\s-]{7,15}$/.test(String(value || "").trim());
+// 10-digit Indian mobile number (starts with 6-9)
+const isPhone = (value) => /^[6-9]\d{9}$/.test(String(value || "").trim());
 const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(String(value || ""));
 const isTime = (value) => /^\d{2}:\d{2}$/.test(String(value || ""));
 const filled = (value) => String(value ?? "").trim() !== "";
@@ -260,7 +261,7 @@ const validateOfferForm = (form, ad) => {
       return `${label}: enter the duration`;
     }
     if (!isEmail(c.email)) return `${label}: enter a valid email`;
-    if (!isPhone(c.contact)) return `${label}: enter a valid contact number`;
+    if (!isPhone(c.contact)) return `${label}: enter a 10-digit mobile number`;
   }
 
   // Not more candidates per position than the advertised posts
