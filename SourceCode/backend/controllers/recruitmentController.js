@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import Recruitment from "../models/recruitmentModel.js";
 import path from "path";
 import { isDispatched } from "../utils/recruitmentWorkflow.js";
